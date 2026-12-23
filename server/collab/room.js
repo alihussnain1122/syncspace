@@ -1,0 +1,244 @@
+import * as Y from 'yjs';
+import * as encoding from 'lib0/encoding';
+import * as decoding from 'lib0/decoding';
+import * as syncProtocol from 'y-protocols/sync';
+import * as awarenessProtocol from 'y-protocols/awareness';
+import {
+  MESSAGE_AWARENESS,
+  MESSAGE_PERSISTED,
+  MESSAGE_PERSIST_STATUS,
+  MESSAGE_QUERY_AWARENESS,
+  MESSAGE_SYNC,
+  MESSAGE_TREE_CHANGED,
+} from '../../src/shared/protocol.js';
+import { TEXT_FIELD } from '../services/workspaces.js';
+import { loadUpdates, RoomPersistence } from './persistence.js';
+import { sanitizeAwarenessUpdate } from './awareness-sanitize.js';
+
+const WS_OPEN = 1;
+export const MAX_CONNECTIONS_PER_ROOM = 50;
+
+/**
+ * One live collaboration room.
+ *  kind "file":      one Y.Doc per workspace file, persisted to MongoDB.
+ *  kind "workspace": presence + file-tree notifications only; its doc is
+ *                    never modified or persisted.
+ */
+export class Room {
+  constructor({ key, kind, id, workspaceId, db, logger }) {
+    this.key = key;
+    this.kind = kind;
+    this.id = id; // ObjectId of file or workspace
+    this.workspaceId = workspaceId; // hex string
+    this.db = db;
+    this.logger = logger;
+    this.doc = new Y.Doc({ gc: true });
+    this.awareness = new awarenessProtocol.Awareness(this.doc);
+    this.awareness.setLocalState(null); // the server has no presence of its own
+    this.conns = new Set();
+    this.clientOwners = new Map(); // awareness clientID -> conn
+    this.persistence = null;
+    this.destroyed = false;
+    this.emptyTimer = null;
+    this.ready = null;
+  }
+
+  load() {
+    this.ready ??= this._load();
+    return this.ready;
+  }
+
+  async _load() {
+    if (this.kind === 'file') {
+      // Restore durable state BEFORE any connection is attached, so no client
+      // can edit (or receive) a document that is missing persisted content.
+      const updates = await loadUpdates(this.db, this.id);
+      Y.transact(this.doc, () => {
+        for (const u of updates) Y.applyUpdate(this.doc, u, 'persistence');
+      });
+      this.doc.getText(TEXT_FIELD);
+      this.persistence = new RoomPersistence({
+        db: this.db,
+        fileId: this.id,
+        doc: this.doc,
+        logger: this.logger,
+        onPersisted: (snapshot) => this.broadcast(encodePersisted(snapshot)),
+        onStatus: (status) => this.broadcast(encodePersistStatus(status)),
+      });
+      this.persistence.markLoaded(updates.length);
+      this.doc.on('update', (update, origin) => {
+        this.persistence.enqueue(update);
+        const msg = encodeUpdate(update);
+        for (const c of this.conns) if (c !== origin) this.send(c, msg);
+      });
+    }
+    this.awareness.on('update', ({ added, updated, removed }, origin) => {
+      const changed = added.concat(updated, removed);
+      if (origin && typeof origin === 'object' && origin.controlledIds) {
+        for (const id of added.concat(updated)) {
+          origin.controlledIds.add(id);
+          this.clientOwners.set(id, origin);
+        }
+        for (const id of removed) {
+          origin.controlledIds.delete(id);
+          if (this.clientOwners.get(id) === origin) this.clientOwners.delete(id);
+        }
+      }
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, MESSAGE_AWARENESS);
+      encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed));
+      this.broadcast(encoding.toUint8Array(enc));
+    });
+  }
+
+  addConnection(conn) {
+    if (this.emptyTimer) {
+      clearTimeout(this.emptyTimer);
+      this.emptyTimer = null;
+    }
+    this.conns.add(conn);
+    // Sync step 1: ask the client for anything we are missing (e.g. edits it
+    // made while offline). The client answers and sends its own step 1.
+    const enc = encoding.createEncoder();
+    encoding.writeVarUint(enc, MESSAGE_SYNC);
+    syncProtocol.writeSyncStep1(enc, this.doc);
+    this.send(conn, encoding.toUint8Array(enc));
+
+    const states = this.awareness.getStates();
+    if (states.size > 0) {
+      const a = encoding.createEncoder();
+      encoding.writeVarUint(a, MESSAGE_AWARENESS);
+      encoding.writeVarUint8Array(a, awarenessProtocol.encodeAwarenessUpdate(this.awareness, [...states.keys()]));
+      this.send(conn, encoding.toUint8Array(a));
+    }
+    if (this.persistence) {
+      this.send(conn, encodePersisted(this.persistence.persistedSnapshot));
+      if (this.persistence.status !== 'ok') this.send(conn, encodePersistStatus(this.persistence.status));
+    }
+  }
+
+  handleMessage(conn, data) {
+    if (this.destroyed) return;
+    const decoder = decoding.createDecoder(data);
+    const type = decoding.readVarUint(decoder);
+    switch (type) {
+      case MESSAGE_SYNC: {
+        const encoder = encoding.createEncoder();
+        encoding.writeVarUint(encoder, MESSAGE_SYNC);
+        if (this.kind === 'file') {
+          syncProtocol.readSyncMessage(decoder, encoder, this.doc, conn);
+        } else {
+          // Workspace rooms are read-only: answer step 1, ignore writes.
+          const syncType = decoding.readVarUint(decoder);
+          if (syncType === syncProtocol.messageYjsSyncStep1) syncProtocol.readSyncStep1(decoder, encoder, this.doc);
+        }
+        if (encoding.length(encoder) > 1) this.send(conn, encoding.toUint8Array(encoder));
+        break;
+      }
+      case MESSAGE_AWARENESS: {
+        const raw = decoding.readVarUint8Array(decoder);
+        const clean = sanitizeAwarenessUpdate(raw, {
+          identity: conn.identity,
+          isForeignClient: (id) => {
+            const owner = this.clientOwners.get(id);
+            return owner !== undefined && owner !== conn;
+          },
+        });
+        if (clean) awarenessProtocol.applyAwarenessUpdate(this.awareness, clean.update, conn);
+        break;
+      }
+      case MESSAGE_QUERY_AWARENESS: {
+        const enc = encoding.createEncoder();
+        encoding.writeVarUint(enc, MESSAGE_AWARENESS);
+        encoding.writeVarUint8Array(
+          enc,
+          awarenessProtocol.encodeAwarenessUpdate(this.awareness, [...this.awareness.getStates().keys()]),
+        );
+        this.send(conn, encoding.toUint8Array(enc));
+        break;
+      }
+      default:
+        // Unknown message types (including auth) are ignored.
+        break;
+    }
+  }
+
+  removeConnection(conn, onEmpty) {
+    if (!this.conns.delete(conn)) return;
+    if (conn.controlledIds.size) {
+      // Presence is ephemeral: drop it as soon as the connection goes away.
+      awarenessProtocol.removeAwarenessStates(this.awareness, [...conn.controlledIds], null);
+      for (const id of conn.controlledIds) this.clientOwners.delete(id);
+      conn.controlledIds.clear();
+    }
+    if (this.conns.size === 0 && !this.destroyed) {
+      this.emptyTimer = setTimeout(() => {
+        this.emptyTimer = null;
+        if (this.conns.size === 0) onEmpty(this);
+      }, 2000);
+      this.emptyTimer.unref?.();
+    }
+  }
+
+  notifyTreeChanged() {
+    const enc = encoding.createEncoder();
+    encoding.writeVarUint(enc, MESSAGE_TREE_CHANGED);
+    this.broadcast(encoding.toUint8Array(enc));
+  }
+
+  send(conn, message) {
+    if (conn.ws.readyState !== WS_OPEN) return;
+    conn.ws.send(message, (err) => {
+      if (err) conn.ws.terminate();
+    });
+  }
+
+  broadcast(message, except) {
+    for (const c of this.conns) if (c !== except) this.send(c, message);
+  }
+
+  closeConnections(predicate, code, reason) {
+    for (const c of [...this.conns]) {
+      if (predicate(c)) c.ws.close(code, reason);
+    }
+  }
+
+  /**
+   * Frees the room. Callers flush first; with discard (file deleted) pending
+   * writes are dropped. Waits for any in-flight write to settle.
+   */
+  async destroy({ discard = false } = {}) {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    if (this.emptyTimer) clearTimeout(this.emptyTimer);
+    if (this.persistence) {
+      if (!discard && this.persistence.hasPending) {
+        this.logger.error?.(`[collab] room ${this.key} destroyed with unsaved updates`);
+      }
+      await this.persistence.disable();
+    }
+    this.awareness.destroy();
+    this.doc.destroy();
+  }
+}
+
+function encodeUpdate(update) {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, MESSAGE_SYNC);
+  syncProtocol.writeUpdate(enc, update);
+  return encoding.toUint8Array(enc);
+}
+
+function encodePersisted(snapshot) {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, MESSAGE_PERSISTED);
+  encoding.writeVarUint8Array(enc, snapshot);
+  return encoding.toUint8Array(enc);
+}
+
+function encodePersistStatus(status) {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, MESSAGE_PERSIST_STATUS);
+  encoding.writeVarString(enc, status);
+  return encoding.toUint8Array(enc);
+}

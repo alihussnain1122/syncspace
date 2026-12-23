@@ -1,0 +1,127 @@
+'use client';
+
+import { useEffect, useRef } from 'react';
+import { MonacoBinding } from 'y-monaco';
+import { configureMonaco, monaco } from '../../lib/monaco/setup';
+import { languageForFile } from '../../shared/languages.js';
+
+/**
+ * Hosts a single Monaco editor instance. Each open tab owns a Monaco model;
+ * the active tab's model is bound to its Y.Text with y-monaco, which also
+ * renders remote cursors/selections from Yjs Awareness.
+ */
+export default function MonacoHost({ openFiles, activeFile, session, readOnly, onCursor, commands }) {
+  const containerRef = useRef(null);
+  const editorRef = useRef(null);
+  const modelsRef = useRef(new Map());
+  const viewStatesRef = useRef(new Map());
+  const commandsRef = useRef(commands);
+  const onCursorRef = useRef(onCursor);
+
+  useEffect(() => {
+    commandsRef.current = commands;
+    onCursorRef.current = onCursor;
+  });
+
+  useEffect(() => {
+    configureMonaco();
+    const models = modelsRef.current;
+    const editor = monaco.editor.create(containerRef.current, {
+      model: null,
+      theme: 'syncspace-dark',
+      automaticLayout: true,
+      fontFamily: 'ui-monospace, "Cascadia Code", "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace',
+      fontSize: 13.5,
+      lineHeight: 21,
+      padding: { top: 18, bottom: 18 },
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      smoothScrolling: true,
+      cursorBlinking: 'smooth',
+      cursorWidth: 2,
+      renderLineHighlight: 'line',
+      tabSize: 2,
+      wordWrap: 'off',
+      bracketPairColorization: { enabled: true },
+      guides: { indentation: true },
+      fixedOverflowWidgets: true,
+      ariaLabel: 'Code editor',
+    });
+    editorRef.current = editor;
+
+    const sub = editor.onDidChangeCursorSelection((e) => {
+      const model = editor.getModel();
+      const sel = e.selection;
+      onCursorRef.current?.({
+        line: sel.positionLineNumber,
+        column: sel.positionColumn,
+        selected: model ? model.getValueInRange(sel).length : 0,
+      });
+    });
+    const { KeyMod, KeyCode } = monaco;
+    editor.addCommand(KeyMod.CtrlCmd | KeyCode.KeyB, () => commandsRef.current?.toggleSidebar());
+    editor.addCommand(KeyMod.CtrlCmd | KeyCode.KeyS, () => commandsRef.current?.save());
+    editor.addCommand(KeyMod.Alt | KeyCode.KeyW, () => commandsRef.current?.closeTab());
+
+    return () => {
+      sub.dispose();
+      editor.dispose();
+      for (const m of models.values()) m.dispose();
+      models.clear();
+      editorRef.current = null;
+    };
+  }, []);
+
+  // Dispose models of tabs that were closed; keep language in sync with renames.
+  useEffect(() => {
+    const models = modelsRef.current;
+    const open = new Map(openFiles.map((f) => [f.id, f]));
+    for (const [id, model] of models) {
+      if (!open.has(id)) {
+        model.dispose();
+        models.delete(id);
+        viewStatesRef.current.delete(id);
+      } else {
+        const lang = languageForFile(open.get(id).name);
+        if (model.getLanguageId() !== lang) monaco.editor.setModelLanguage(model, lang);
+      }
+    }
+  }, [openFiles]);
+
+  const activeId = activeFile?.id;
+  const activeName = activeFile?.name;
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return undefined;
+    if (!activeId || !session) {
+      editor.setModel(null);
+      return undefined;
+    }
+    const viewStates = viewStatesRef.current;
+    let model = modelsRef.current.get(activeId);
+    if (!model || model.isDisposed()) {
+      model = monaco.editor.createModel('', languageForFile(activeName), monaco.Uri.parse(`inmemory://syncspace/${activeId}`));
+      model.setEOL(monaco.editor.EndOfLineSequence.LF);
+      modelsRef.current.set(activeId, model);
+    }
+    editor.setModel(model);
+    const binding = new MonacoBinding(session.ytext, model, new Set([editor]), session.awareness);
+    const viewState = viewStates.get(activeId);
+    if (viewState) editor.restoreViewState(viewState);
+    editor.focus();
+    return () => {
+      if (editor.getModel() === model) viewStates.set(activeId, editor.saveViewState());
+      binding.destroy();
+      // Our cursor leaves this file: stop showing it to collaborators.
+      if (!session.destroyed) session.awareness.setLocalStateField('selection', null);
+    };
+    // activeName intentionally omitted: renames must not rebind the document.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, session]);
+
+  useEffect(() => {
+    editorRef.current?.updateOptions({ readOnly: !!readOnly, domReadOnly: !!readOnly });
+  }, [readOnly]);
+
+  return <div ref={containerRef} className="absolute inset-0" data-testid="monaco-container" />;
+}

@@ -1,1 +1,153 @@
-# syncspace
+# SyncSpace
+
+SyncSpace is a collaborative code editor that runs in the browser. Members of a
+workspace can open the same file and edit it at the same time. Each person sees
+the others' named, color-coded cursors and selections, and concurrent edits
+merge without overwriting anyone's work.
+
+Phase 1 provides the foundation. It includes local accounts, workspaces and
+membership, a file explorer, Monaco editing with tabs, real-time sync built on
+Yjs, presence, and MongoDB persistence with an accurate save indicator.
+
+- Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Decisions: [docs/DECISIONS.md](docs/DECISIONS.md)
+- Phase 1 report: [docs/PHASE_1_REPORT.md](docs/PHASE_1_REPORT.md)
+
+## Stack
+
+| Layer | Technology |
+| --- | --- |
+| Frontend | Next.js 16 (App Router, JavaScript), React 19, Tailwind CSS 4, Monaco Editor |
+| Collaboration | Yjs, y-monaco, y-protocols (sync and awareness), y-websocket client |
+| Backend | Node.js, with one process serving Next.js, the Express API (`/api`) and a `ws` WebSocket server (`/collab`) |
+| Database | MongoDB 7 (users, sessions, workspaces, memberships, files, Yjs updates) |
+| Tests | Vitest (unit, integration with in-memory MongoDB, React Testing Library), Playwright (two-browser E2E) |
+
+## Prerequisites
+
+- Node.js 20.9 or newer (developed on Node 24)
+- npm 10 or newer
+- MongoDB, through either option:
+  - Docker Desktop, using the included `docker-compose.yml` (recommended), or
+  - a local `mongod` listening on `127.0.0.1:27017`
+
+The automated tests don't need Docker. They download a MongoDB binary through
+`mongodb-memory-server` on the first run.
+
+## Setup
+
+```bash
+npm install
+cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
+npm run db:up               # starts MongoDB 7 in Docker on 127.0.0.1:27017
+```
+
+`.env.example` lists every variable. The defaults work for local development.
+
+| Variable | Default (dev) | Notes |
+| --- | --- | --- |
+| `MONGODB_URI` | `mongodb://127.0.0.1:27017/syncspace` | Required in production |
+| `PORT` | `3000` | |
+| `APP_ORIGIN` | `http://localhost:3000` | The API and WebSocket server reject writes and upgrades from any other origin. Required in production |
+| `SESSION_TTL_DAYS` | `7` | |
+| `COOKIE_SECURE` | `false` in dev, `true` in prod | Production refuses `false` |
+| `ALLOW_REGISTRATION` | `true` | |
+
+## Run
+
+```bash
+npm run dev                 # development mode: http://localhost:3000
+```
+
+```bash
+npm run build               # production build
+npm start                   # production server (needs MONGODB_URI and APP_ORIGIN; serve over HTTPS)
+```
+
+One command starts everything: the frontend, the REST API and the WebSocket
+server all share one port. If MongoDB is down, the app still starts. The UI
+then reports "database unavailable" and reconnects once MongoDB is back.
+
+## Try it with two users
+
+1. Start MongoDB and the app (`npm run db:up`, then `npm run dev`).
+2. **Alice**: open `http://localhost:3000` in a normal window. Choose **Create an account** and sign up as Alice.
+3. **Bob**: open a private/incognito window, or another browser, so the cookies are separate. Register as Bob.
+4. As Alice, create a workspace. The IDE opens with `README.md`.
+5. As Alice, click **Members** in the top bar and add Bob's email, then click **Add**.
+   - Command-line alternative (development only): `npm run dev:add-member -- --email bob@example.com --workspace "My workspace"`
+6. As Alice, click **New file** in the Explorer, type `app.js` and press Enter.
+7. As Bob, reload the workspace list, open the workspace and click `app.js`.
+8. Type in both windows. Edits appear immediately on both sides. Each window shows the other person's colored cursor with a name label, and their avatar appears in the top bar.
+9. Type at the same spot in both windows at once. Both windows end up with the same text, and both people's input is kept.
+10. Reload either window. The content comes back from MongoDB.
+11. Test going offline: in Bob's DevTools, open **Network** and set it to **Offline**. Keep typing; the status changes to *Offline*. Meanwhile Alice keeps typing. Switch Bob back to **No throttling**. Both edits merge and the status returns to *Saved*.
+12. Test access control: register a third user and paste Alice's workspace URL. You get *Workspace unavailable*, and the server refuses the WebSocket connection.
+
+### Status indicator
+
+The top bar and status bar show the active file's state:
+
+| State | Meaning |
+| --- | --- |
+| Connecting… | First connection attempt |
+| Syncing… | Connected; loading the current document |
+| Saving… | This browser has changes that MongoDB hasn't confirmed yet |
+| Saved | Everything this browser knows about is stored in MongoDB |
+| Reconnecting… | Connection lost; local edits are kept and sync when the connection returns |
+| Offline | The browser is offline |
+| Error | No access, file deleted, signed out, database unavailable, or saving is failing (the server keeps retrying) |
+
+## Tests
+
+```bash
+npm test                    # Vitest: unit, integration (real server + in-memory MongoDB), frontend
+npm run lint                # ESLint (next/core-web-vitals)
+npx playwright install chromium   # first time only
+npm run test:e2e            # Playwright: two browser contexts collaborating (starts its own server + in-memory MongoDB)
+```
+
+| Suite | Location | Covers |
+| --- | --- | --- |
+| Yjs collaboration | `tests/unit/yjs-collab.test.js` | Replica sync, concurrent and same-position inserts, duplicate delivery, offline merge, compaction |
+| Awareness | `tests/unit/awareness.test.js` | Identity and cursor propagation, departure cleanup, server-enforced identity |
+| Save status | `tests/unit/snapshot.test.js`, `status-and-validation.test.js` | Accurate Saved logic (including deletions), state mapping, input validation |
+| API and authorization | `tests/integration/api.test.js` | Auth, cookies, CSRF and origin checks, membership checks, path traversal, database outage |
+| Realtime | `tests/integration/collab.test.js` | Scenarios A–F, presence, room authorization, revocation, persistence, restart, crash after Saved, reconnect |
+| Frontend | `tests/frontend/*.test.jsx` | IDE shell, explorer, tabs, status states, error states |
+| E2E | `tests/e2e/collab.spec.js` | Two real browsers: invite, edit both ways, concurrent typing, remote cursor label, presence, reload, non-member rejection |
+
+## Project layout
+
+```
+server.js                 entry: Next + API + WebSocket on one port
+server/
+  config.js db.js create-server.js
+  http/app.js             REST API
+  services/               auth, workspaces/files (authorization lives here)
+  collab/                 WebSocket server, rooms, persistence, awareness sanitizing
+src/
+  app/                    Next.js routes (/, /login, /register, /w/[workspaceId])
+  components/             IDE UI (TopBar, FileExplorer, EditorTabs, MonacoHost, ...)
+  lib/collab/             FileSession/WorkspaceSession, status logic, React hooks
+  lib/monaco/             Monaco setup (local bundle, workers, theme)
+  shared/                 code shared by client and server (protocol, validation, ...)
+tests/                    unit, integration, frontend, e2e
+scripts/add-member.js     development helper
+```
+
+## Privacy
+
+People in a workspace see your edits as you make them, plus your cursor
+position and text selection while you have a file open. Presence is kept only
+in memory and is never saved. Document contents are stored in MongoDB. Typing
+isn't recorded beyond the document's edit history, which Yjs needs to merge
+changes.
+
+## Security notes
+
+- Passwords are hashed with scrypt. Session tokens are random, stored hashed, and sent in an httpOnly, SameSite=Lax cookie (Secure with the `__Host-` prefix in production).
+- Every API call and every WebSocket upgrade checks the session and workspace membership on the server. Room names are only lookup keys.
+- Removing a member, deleting a file, or logging out disconnects the affected live sockets immediately.
+- Each user's name and color in presence come from the server, so they can't be spoofed.
+- Login and registration are rate limited, and request bodies are size limited. Error responses never include stack traces or database details.

@@ -1,0 +1,160 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../../lib/api';
+import { Avatar, Button, Dialog, ErrorBanner, Spinner, TextField } from '../ui/primitives';
+
+export default function MembersDialog({ open, onClose, workspace, currentUser, onlineUserIds, onLeft }) {
+  const [state, setState] = useState({ status: 'loading', members: [], error: null });
+  const [email, setEmail] = useState('');
+  const [addError, setAddError] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState(null);
+  const [confirmRemove, setConfirmRemove] = useState(null);
+  const inputRef = useRef(null);
+  const isOwner = workspace?.role === 'owner';
+
+  const load = useCallback(async () => {
+    if (!workspace) return;
+    setState((s) => ({ ...s, status: 'loading', error: null }));
+    try {
+      const { members } = await api(`/api/workspaces/${workspace.id}/members`);
+      setState({ status: 'ready', members, error: null });
+    } catch (err) {
+      setState({ status: 'error', members: [], error: err.message });
+    }
+  }, [workspace]);
+
+  useEffect(() => {
+
+    if (open) load();
+  }, [open, load]);
+
+  async function onAdd(e) {
+    e.preventDefault();
+    setAddError(null);
+    setAdding(true);
+    try {
+      const { member } = await api(`/api/workspaces/${workspace.id}/members`, { method: 'POST', body: { email } });
+      setState((s) => ({ ...s, members: [...s.members, member] }));
+      setEmail('');
+    } catch (err) {
+      setAddError(err.message);
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  async function doRemove(member) {
+    setRemoving(member.id);
+    try {
+      await api(`/api/workspaces/${workspace.id}/members/${member.id}`, { method: 'DELETE' });
+      if (member.id === currentUser.id) {
+        onLeft();
+        return;
+      }
+      setState((s) => ({ ...s, members: s.members.filter((m) => m.id !== member.id) }));
+    } catch (err) {
+      setState((s) => ({ ...s, error: err.message }));
+    } finally {
+      setRemoving(null);
+      setConfirmRemove(null);
+    }
+  }
+
+  if (confirmRemove) {
+    const self = confirmRemove.id === currentUser.id;
+    return (
+      <Dialog
+        open
+        onClose={() => setConfirmRemove(null)}
+        title={self ? 'Leave workspace?' : `Remove ${confirmRemove.name}?`}
+        description={
+          self
+            ? 'You will lose access to every file in this workspace immediately.'
+            : `${confirmRemove.name} will lose access immediately and be disconnected from any open files.`
+        }
+        footer={
+          <>
+            <Button onClick={() => setConfirmRemove(null)}>Cancel</Button>
+            <Button variant="danger" loading={removing === confirmRemove.id} onClick={() => doRemove(confirmRemove)}>
+              {self ? 'Leave' : 'Remove'}
+            </Button>
+          </>
+        }
+      />
+    );
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title="Workspace members"
+      description="Members can open and edit every file in this workspace. While a file is open, other members see your edits, cursor and selection in real time; presence is not stored."
+      initialFocusRef={isOwner ? inputRef : undefined}
+      footer={<Button onClick={onClose}>Done</Button>}
+    >
+      {isOwner && (
+        <form onSubmit={onAdd} className="mb-4 flex items-start gap-2">
+          <TextField
+            ref={inputRef}
+            className="flex-1"
+            type="email"
+            aria-label="Email of an existing SyncSpace user"
+            placeholder="teammate@example.com"
+            value={email}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              setAddError(null);
+            }}
+            error={addError}
+            hint="They need a SyncSpace account first."
+          />
+          <Button type="submit" variant="primary" loading={adding} disabled={!email.trim()}>
+            Add
+          </Button>
+        </form>
+      )}
+      {state.status === 'loading' && (
+        <div className="flex items-center gap-2 py-3 text-sm text-muted" role="status">
+          <Spinner /> Loading members…
+        </div>
+      )}
+      {state.error && (
+        <ErrorBanner onRetry={load} className="mb-2">
+          {state.error}
+        </ErrorBanner>
+      )}
+      {state.status === 'ready' && (
+        <ul className="max-h-64 divide-y divide-border overflow-y-auto rounded-md border border-border" aria-label="Members">
+          {state.members.map((m) => {
+            const online = onlineUserIds.has(m.id);
+            const canRemove = (isOwner && m.role !== 'owner') || (!isOwner && m.id === currentUser.id);
+            return (
+              <li key={m.id} className="flex items-center gap-3 px-3 py-2">
+                <span className="relative">
+                  <Avatar name={m.name} color={m.color} size={28} />
+                  {online && <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-ok ring-2 ring-surface" title="Online" />}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm">
+                    {m.name}
+                    {m.id === currentUser.id && <span className="text-muted"> (you)</span>}
+                  </p>
+                  <p className="truncate text-xs text-muted">{m.email}</p>
+                </div>
+                <span className="text-xs text-subtle">{m.role === 'owner' ? 'Owner' : 'Editor'}</span>
+                {canRemove && (
+                  <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(m)}>
+                    {m.id === currentUser.id ? 'Leave' : 'Remove'}
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Dialog>
+  );
+}

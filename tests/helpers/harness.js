@@ -1,0 +1,174 @@
+import WebSocket from 'ws';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { loadConfig } from '../../server/config.js';
+import { connectDatabase } from '../../server/db.js';
+import { createSyncSpaceServer } from '../../server/create-server.js';
+import { FileSession, WorkspaceSession } from '../../src/lib/collab/FileSession.js';
+
+export const ORIGIN = 'http://localhost:3000';
+const quietLogger = { warn() {}, error() {}, log() {} };
+
+export async function startMongo() {
+  return MongoMemoryServer.create();
+}
+
+export function testConfig(mongoUri, overrides = {}) {
+  return {
+    ...loadConfig(
+      { NODE_ENV: 'test', MONGODB_URI: mongoUri, PORT: '3000', APP_ORIGIN: ORIGIN, ALLOW_REGISTRATION: 'true' },
+      { loadDotEnv: false },
+    ),
+    ...overrides,
+  };
+}
+
+/** Starts the real API + collaboration server (without Next.js) on a random port. */
+export async function startServer(mongoUri, { dbName = 'syncspace-test', configOverrides, waitForIndexes = true, port: fixedPort = 0 } = {}) {
+  const uri = mongoUri.replace(/\/?(\?|$)/, `/${dbName}$1`);
+  const config = testConfig(uri, configOverrides);
+  const db = await connectDatabase(uri, { logger: quietLogger });
+  if (waitForIndexes) await db.whenIndexed();
+  const app = createSyncSpaceServer({ config, db, logger: quietLogger });
+  await new Promise((resolve) => app.server.listen(fixedPort, '127.0.0.1', resolve));
+  const { port } = app.server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  return {
+    ...app,
+    db,
+    config,
+    baseUrl,
+    wsUrl: `ws://127.0.0.1:${port}/collab`,
+    /** Graceful stop: flushes rooms. */
+    async stop() {
+      await app.close();
+      await db.close();
+    },
+    /** Simulated crash: drop every socket and the process state WITHOUT flushing. */
+    async crash() {
+      for (const room of app.collab.rooms.values()) {
+        if (room.persistence) room.persistence.disabled = true;
+        for (const c of room.conns) c.ws.terminate();
+      }
+      app.server.closeAllConnections?.();
+      await new Promise((resolve) => app.server.close(() => resolve()));
+      await db.close(true);
+    },
+  };
+}
+
+export async function request(baseUrl, path, { method = 'GET', cookie, body, origin = ORIGIN, headers = {} } = {}) {
+  const res = await fetch(baseUrl + path, {
+    method,
+    headers: {
+      ...(cookie ? { cookie } : {}),
+      ...(origin ? { origin } : {}),
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...headers,
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  return { status: res.status, json, headers: res.headers };
+}
+
+let counter = 0;
+export async function registerUser(baseUrl, name = 'User') {
+  counter += 1;
+  const email = `${name.toLowerCase().replace(/\W/g, '')}${counter}-${Date.now()}@example.test`;
+  const res = await request(baseUrl, '/api/auth/register', { method: 'POST', body: { email, password: 'correct horse battery', name } });
+  if (res.status !== 201) throw new Error(`register failed: ${res.status} ${JSON.stringify(res.json)}`);
+  const setCookie = res.headers.get('set-cookie');
+  const cookie = setCookie.split(';')[0];
+  return { ...res.json.user, email, cookie };
+}
+
+export async function createWorkspace(baseUrl, user, name = 'Test workspace') {
+  const res = await request(baseUrl, '/api/workspaces', { method: 'POST', cookie: user.cookie, body: { name } });
+  if (res.status !== 201) throw new Error(`create workspace failed: ${res.status}`);
+  return res.json.workspace;
+}
+
+export async function createFile(baseUrl, user, workspaceId, name = 'main.js', parentId = null, type = 'file') {
+  const res = await request(baseUrl, `/api/workspaces/${workspaceId}/files`, {
+    method: 'POST',
+    cookie: user.cookie,
+    body: { name, type, parentId },
+  });
+  if (res.status !== 201) throw new Error(`create file failed: ${res.status} ${JSON.stringify(res.json)}`);
+  return res.json.node;
+}
+
+export async function addMember(baseUrl, owner, workspaceId, email) {
+  return request(baseUrl, `/api/workspaces/${workspaceId}/members`, { method: 'POST', cookie: owner.cookie, body: { email } });
+}
+
+export function socketClass(cookie, origin = ORIGIN) {
+  return class AuthedWebSocket extends WebSocket {
+    constructor(url, protocols) {
+      super(url, protocols, { headers: { ...(cookie ? { cookie } : {}), ...(origin ? { origin } : {}) } });
+    }
+  };
+}
+
+function fetchWithCookie(baseUrl, cookie) {
+  return (path, init = {}) => fetch(baseUrl + path, { ...init, headers: { ...(init.headers || {}), cookie } });
+}
+
+/** Opens the real browser-side FileSession against the test server. */
+export function openFile(server, user, fileId) {
+  return new FileSession({
+    fileId,
+    user,
+    serverUrl: server.wsUrl,
+    WebSocketPolyfill: socketClass(user.cookie),
+    fetchImpl: fetchWithCookie(server.baseUrl, user.cookie),
+  });
+}
+
+export function openWorkspace(server, user, workspaceId, onTreeChanged) {
+  return new WorkspaceSession({
+    workspaceId,
+    user,
+    onTreeChanged,
+    serverUrl: server.wsUrl,
+    WebSocketPolyfill: socketClass(user.cookie),
+    fetchImpl: fetchWithCookie(server.baseUrl, user.cookie),
+  });
+}
+
+export async function waitFor(predicate, { timeout = 5000, interval = 20, message = 'condition' } = {}) {
+  const start = Date.now();
+  for (;;) {
+    let value;
+    try {
+      value = await predicate();
+    } catch {
+      value = false;
+    }
+    if (value) return value;
+    if (Date.now() - start > timeout) throw new Error(`Timed out waiting for ${message}`);
+    await new Promise((r) => setTimeout(r, interval));
+  }
+}
+
+/** Attempts a raw WebSocket upgrade and resolves with the HTTP status or 101. */
+export function tryUpgrade(url, { cookie, origin = ORIGIN } = {}) {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(url, { headers: { ...(cookie ? { cookie } : {}), ...(origin ? { origin } : {}) } });
+    ws.on('open', () => {
+      ws.close();
+      resolve(101);
+    });
+    ws.on('unexpected-response', (req, res) => {
+      resolve(res.statusCode);
+      req.destroy();
+    });
+    ws.on('error', () => resolve(-1));
+  });
+}

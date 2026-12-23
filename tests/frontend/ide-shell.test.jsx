@@ -1,0 +1,192 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+// --- mocks -------------------------------------------------------------------
+const router = { replace: vi.fn(), push: vi.fn() };
+vi.mock('next/navigation', () => ({
+  useRouter: () => router,
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+// Monaco cannot run in jsdom: replace the dynamic editor host with a probe.
+vi.mock('next/dynamic', () => ({
+  default: () =>
+    function EditorProbe({ activeFile, session, readOnly }) {
+      return (
+        <div data-testid="editor" data-file={activeFile?.id || ''} data-has-session={String(!!session)} data-readonly={String(readOnly)} />
+      );
+    },
+}));
+
+const created = { files: [], workspaces: [] };
+vi.mock('../../src/lib/collab/FileSession', async () => {
+  const { deriveStatus } = await import('../../src/lib/collab/status.js');
+  const { Awareness } = await import('y-protocols/awareness');
+  const Y = await import('yjs');
+  class FakeSession {
+    constructor(opts) {
+      this.opts = opts;
+      this.listeners = new Set();
+      this.doc = new Y.Doc();
+      this.awareness = new Awareness(this.doc);
+      this.awareness.setLocalStateField('user', opts.user);
+      this.state = { online: true, connected: false, everConnected: false, synced: false, everSynced: false, unsaved: false, persistError: false, serviceIssue: null, fatal: null };
+      this.status = deriveStatus(this.state);
+    }
+    update(p) {
+      this.state = { ...this.state, ...p };
+      this.status = deriveStatus(this.state);
+      this.listeners.forEach((l) => l());
+    }
+    subscribe(l) {
+      this.listeners.add(l);
+      return () => this.listeners.delete(l);
+    }
+    getStatus() {
+      return this.status;
+    }
+    setActiveFile() {}
+    destroy() {
+      this.destroyed = true;
+    }
+  }
+  return {
+    FileSession: class extends FakeSession {
+      constructor(o) {
+        super(o);
+        created.files.push(this);
+      }
+    },
+    WorkspaceSession: class extends FakeSession {
+      constructor(o) {
+        super(o);
+        created.workspaces.push(this);
+      }
+    },
+  };
+});
+
+const { default: IdeApp } = await import('../../src/components/ide/IdeApp');
+
+// --- fake API ----------------------------------------------------------------
+const user = { id: 'u1', name: 'Alice Example', email: 'alice@example.test', color: '#f87171' };
+const nodes = [
+  { id: 'readme', parentId: null, name: 'README.md', type: 'file' },
+  { id: 'src', parentId: null, name: 'src', type: 'folder' },
+  { id: 'app', parentId: 'src', name: 'app.js', type: 'file' },
+];
+
+function mockApi(overrides = {}) {
+  global.fetch = vi.fn(async (url) => {
+    const path = String(url);
+    const reply = (status, body) => ({ status, ok: status < 400, json: async () => body });
+    if (overrides[path]) return overrides[path]();
+    if (path === '/api/auth/me') return reply(200, { user });
+    if (path === '/api/workspaces/w1') return reply(200, { workspace: { id: 'w1', name: 'Demo Project', role: 'owner' } });
+    if (path === '/api/workspaces/w1/files') return reply(200, { nodes });
+    return reply(404, { error: { code: 'not_found', message: 'Not found.' } });
+  });
+}
+
+beforeEach(() => {
+  created.files.length = 0;
+  created.workspaces.length = 0;
+  localStorage.clear();
+  router.replace.mockReset();
+  window.innerWidth = 1280;
+  window.history.replaceState(null, '', '/w/w1');
+});
+afterEach(cleanup);
+
+describe('IDE shell', () => {
+  it('renders top bar, explorer, tabs and the editor for the default file', async () => {
+    mockApi();
+    render(<IdeApp workspaceId="w1" />);
+    expect(await screen.findByTestId('workspace-name')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('workspace-name').textContent).toBe('Demo Project'));
+    expect(screen.getByRole('tree', { name: 'Workspace files' })).toBeTruthy();
+    // README opens automatically on first visit
+    await waitFor(() => expect(screen.getByRole('tab', { name: /README.md/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.hasSession).toBe('true'));
+    const editor = screen.getByTestId('editor');
+    expect(editor.dataset.file).toBe('readme');
+    // Read-only until the document has synced from the server
+    expect(editor.dataset.readonly).toBe('true');
+    expect(screen.getByText('Connecting…', { selector: '.text-sm' })).toBeTruthy();
+  });
+
+  it('reflects honest connection states and unlocks editing after sync', async () => {
+    mockApi();
+    render(<IdeApp workspaceId="w1" />);
+    await waitFor(() => expect(created.files).toHaveLength(1));
+    const s = created.files[0];
+    act(() => s.update({ connected: true, everConnected: true }));
+    expect(screen.getAllByTestId('status-indicator')[0].dataset.status).toBe('syncing');
+    act(() => s.update({ synced: true, everSynced: true }));
+    await waitFor(() => expect(screen.getAllByTestId('status-indicator')[0].dataset.status).toBe('saved'));
+    expect(screen.getByTestId('editor').dataset.readonly).toBe('false');
+    act(() => s.update({ unsaved: true }));
+    expect(screen.getAllByTestId('status-indicator')[0].dataset.status).toBe('saving');
+    act(() => s.update({ connected: false, synced: false }));
+    expect(screen.getAllByTestId('status-indicator')[0].dataset.status).toBe('reconnecting');
+    act(() => s.update({ online: false }));
+    expect(screen.getAllByTestId('status-indicator')[0].dataset.status).toBe('offline');
+  });
+
+  it('opens a file from the explorer in a new tab with its own session', async () => {
+    mockApi();
+    render(<IdeApp workspaceId="w1" />);
+    await screen.findByTestId('tree-folder-src');
+    fireEvent.click(screen.getByTestId('tree-folder-src'));
+    fireEvent.click(screen.getByTestId('tree-file-app.js'));
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.file).toBe('app'));
+    expect(screen.getAllByRole('tab')).toHaveLength(2);
+    expect(created.files.map((f) => f.opts.fileId).sort()).toEqual(['app', 'readme']);
+    // Closing the tab destroys its realtime session.
+    fireEvent.click(screen.getByRole('button', { name: 'Close app.js' }));
+    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(1));
+    expect(created.files.find((f) => f.opts.fileId === 'app').destroyed).toBe(true);
+  });
+
+  it('shows a fatal overlay when access to the file is lost', async () => {
+    mockApi();
+    render(<IdeApp workspaceId="w1" />);
+    await waitFor(() => expect(created.files).toHaveLength(1));
+    act(() => created.files[0].update({ fatal: { code: 'file_deleted', label: 'File deleted', message: 'This file was deleted by a collaborator.' } }));
+    expect(await screen.findByText('This file was deleted by a collaborator.')).toBeTruthy();
+    expect(screen.getByTestId('editor').dataset.readonly).toBe('true');
+  });
+
+  it('shows an access message for workspaces the user cannot see', async () => {
+    mockApi({
+      '/api/workspaces/w1': () => ({ status: 404, ok: false, json: async () => ({ error: { code: 'not_found', message: 'Workspace not found.' } }) }),
+    });
+    render(<IdeApp workspaceId="w1" />);
+    expect(await screen.findByText('Workspace unavailable')).toBeTruthy();
+    expect(created.workspaces).toHaveLength(0);
+  });
+
+  it('redirects to sign-in when the session has expired', async () => {
+    mockApi({ '/api/auth/me': () => ({ status: 401, ok: false, json: async () => ({ error: { code: 'unauthenticated', message: 'x' } }) }) });
+    render(<IdeApp workspaceId="w1" />);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/login?next=%2Fw%2Fw1'));
+  });
+
+  it('shows a retryable error when the server is unreachable', async () => {
+    mockApi({ '/api/auth/me': () => Promise.reject(new TypeError('Failed to fetch')) });
+    render(<IdeApp workspaceId="w1" />);
+    expect(await screen.findByText('Cannot reach SyncSpace')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('toggles the sidebar with the button and Ctrl+B', async () => {
+    mockApi();
+    render(<IdeApp workspaceId="w1" />);
+    await screen.findByTestId('sidebar');
+    fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+    expect(screen.queryByTestId('sidebar')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Show sidebar/ }));
+    expect(screen.getByTestId('sidebar')).toBeTruthy();
+  });
+});

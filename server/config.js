@@ -1,0 +1,62 @@
+import { existsSync } from 'node:fs';
+
+// Loads .env (if present) and validates configuration once at startup.
+// Throws with a clear message instead of starting with unsafe defaults.
+
+export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
+  if (loadDotEnv && existsSync('.env') && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile('.env');
+  }
+  const production = env.NODE_ENV === 'production';
+  const errors = [];
+
+  const port = Number(env.PORT || 3000);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) errors.push('PORT must be a valid port number.');
+
+  const mongoUri = env.MONGODB_URI || (production ? '' : 'mongodb://127.0.0.1:27017/syncspace');
+  if (!mongoUri) errors.push('MONGODB_URI is required in production.');
+  if (mongoUri && !/^mongodb(\+srv)?:\/\//.test(mongoUri)) errors.push('MONGODB_URI must start with mongodb:// or mongodb+srv://');
+
+  const appOrigin = (env.APP_ORIGIN || (production ? '' : `http://localhost:${port}`)).replace(/\/$/, '');
+  if (!appOrigin) errors.push('APP_ORIGIN is required in production (e.g. https://syncspace.example.com).');
+  let allowedOrigins = [];
+  try {
+    if (appOrigin) {
+      const u = new URL(appOrigin);
+      allowedOrigins = [u.origin];
+      // In development, accept 127.0.0.1 and localhost interchangeably.
+      if (!production && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) {
+        allowedOrigins.push(`${u.protocol}//localhost:${u.port || port}`, `${u.protocol}//127.0.0.1:${u.port || port}`);
+      }
+    }
+  } catch {
+    errors.push('APP_ORIGIN must be a valid URL.');
+  }
+
+  const sessionTtlDays = Number(env.SESSION_TTL_DAYS || 7);
+  if (!(sessionTtlDays > 0 && sessionTtlDays <= 90)) errors.push('SESSION_TTL_DAYS must be between 1 and 90.');
+
+  const cookieSecure = env.COOKIE_SECURE ? env.COOKIE_SECURE === 'true' : production;
+  if (production && !cookieSecure) errors.push('COOKIE_SECURE must not be false in production.');
+
+  const allowRegistration = (env.ALLOW_REGISTRATION ?? 'true') === 'true';
+
+  if (errors.length) {
+    const err = new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
+    err.code = 'CONFIG_INVALID';
+    throw err;
+  }
+
+  return {
+    production,
+    port,
+    host: env.HOST || (production ? '0.0.0.0' : 'localhost'),
+    mongoUri,
+    appOrigin,
+    allowedOrigins: [...new Set(allowedOrigins)],
+    sessionTtlMs: sessionTtlDays * 24 * 60 * 60 * 1000,
+    cookieSecure,
+    cookieName: cookieSecure ? '__Host-ss_session' : 'ss_session',
+    allowRegistration,
+  };
+}

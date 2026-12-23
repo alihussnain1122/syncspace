@@ -1,0 +1,48 @@
+// SyncSpace entry point: one Node process, one port.
+//   /api/*     Express REST API
+//   /collab/*  Yjs WebSocket collaboration server
+//   *          Next.js (App Router) frontend
+if (process.argv.includes('--production')) process.env.NODE_ENV = 'production';
+
+const { loadConfig } = await import('./server/config.js');
+const { connectDatabase } = await import('./server/db.js');
+const { createSyncSpaceServer } = await import('./server/create-server.js');
+const { default: next } = await import('next');
+
+let config;
+try {
+  config = loadConfig();
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
+
+const dev = !config.production;
+const nextApp = next({ dev, hostname: config.host, port: config.port });
+await nextApp.prepare();
+const nextHandler = nextApp.getRequestHandler();
+const nextUpgradeHandler = typeof nextApp.getUpgradeHandler === 'function' ? nextApp.getUpgradeHandler() : undefined;
+
+const db = await connectDatabase(config.mongoUri);
+const app = createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHandler });
+
+app.server.listen(config.port, config.host, () => {
+  console.log(`SyncSpace ready on ${config.appOrigin} (${dev ? 'development' : 'production'})`);
+});
+
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\n${signal} received: flushing documents and shutting down...`);
+  const force = setTimeout(() => process.exit(1), 10_000);
+  try {
+    await app.close();
+    await db.close();
+  } finally {
+    clearTimeout(force);
+    process.exit(0);
+  }
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
