@@ -8,8 +8,21 @@ import { FileSession, WorkspaceSession } from '../../src/lib/collab/FileSession.
 export const ORIGIN = 'http://localhost:3000';
 const quietLogger = { warn() {}, error() {}, log() {} };
 
+// Tests use an in-memory MongoDB by default. Set TEST_MONGODB_URI (e.g. the
+// docker compose instance, mongodb://127.0.0.1:27017) to use an existing
+// server instead; every run then gets its own uniquely named databases.
+const RUN_ID = `${Date.now().toString(36)}${process.pid}`;
 export async function startMongo() {
+  const external = process.env.TEST_MONGODB_URI;
+  if (external) return { getUri: () => external, stop: async () => {}, external: true };
   return MongoMemoryServer.create();
+}
+
+/** Returns the connection string with its database path replaced by `name`. */
+export function withDatabase(uri, name) {
+  const u = new URL(uri);
+  u.pathname = `/${name}`;
+  return u.toString();
 }
 
 export function testConfig(mongoUri, overrides = {}) {
@@ -24,7 +37,8 @@ export function testConfig(mongoUri, overrides = {}) {
 
 /** Starts the real API + collaboration server (without Next.js) on a random port. */
 export async function startServer(mongoUri, { dbName = 'syncspace-test', configOverrides, waitForIndexes = true, port: fixedPort = 0 } = {}) {
-  const uri = mongoUri.replace(/\/?(\?|$)/, `/${dbName}$1`);
+  const name = process.env.TEST_MONGODB_URI ? `t-${RUN_ID}-${dbName}` : dbName;
+  const uri = withDatabase(mongoUri, name);
   const config = testConfig(uri, configOverrides);
   const db = await connectDatabase(uri, { logger: quietLogger });
   if (waitForIndexes) await db.whenIndexed();

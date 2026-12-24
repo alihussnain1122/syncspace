@@ -46,18 +46,43 @@ See "Commands executed" for the exact results.
 | Status mapping, validation, redirects, languages | `tests/unit/status-and-validation.test.js` | 10 |
 | Explorer, tabs, status indicator | `tests/frontend/components.test.jsx` | 14 |
 | IDE shell with mocked network/sessions | `tests/frontend/ide-shell.test.jsx` | 8 |
-| REST API, authorization, CSRF, rate limit, DB outage | `tests/integration/api.test.js` | 18 |
+| REST API, authorization, CSRF, rate limit, DB outage | `tests/integration/api.test.js` | 17 |
 | Realtime scenarios A–F, presence, revocation, persistence, restart, crash, reconnect | `tests/integration/collab.test.js` | 19 |
 | Two-browser E2E | `tests/e2e/collab.spec.js` | 1 (multi-step) |
 
 ## Commands executed
 
-RESULTS_PLACEHOLDER
+All commands were run on Windows 11, Node 24.14.1 and npm 11.19.0.
+
+| Command | Result |
+| --- | --- |
+| `npm install` | OK (the registry was very slow; installs needed `--fetch-timeout=900000`) |
+| `npm run lint` (`eslint .`) | **Pass**: 0 errors, 0 warnings |
+| `npx vitest run tests/unit tests/frontend` | **Pass**: 6 files, 52 of 52 tests |
+| `npm run build` (`next build`, Turbopack) | **Pass**: routes `/`, `/login`, `/register`, `/w/[workspaceId]` |
+| `docker compose config` | Valid |
+| Manual check in Chrome (Playwright with `channel: chrome`): login page, and sign-in while MongoDB is down | Renders correctly and shows the safe message "The database is unavailable. Please try again shortly." with no stack trace |
+| `npx vitest run tests/integration` (36 tests: 17 API + 19 realtime) | **Not yet run.** Blocked on a MongoDB binary: the ~925 MB `mongodb-memory-server` download and the `mongo:7` image pull (~250 MB) both ran at 55–80 KB/s on this network |
+| `npm run test:e2e` (two browser contexts) | **Not yet run.** Same blocker |
+
+Problems found and fixed during verification:
+- `y-monaco` imports `monaco-editor/esm/vs/editor/editor.api.js`, which monaco-editor 0.58 no longer exposes. Fixed with a resolve alias in `next.config.mjs`. Monaco 0.58 also moved the TypeScript defaults to `monaco.typescript`; the worker paths now match the new exports map.
+- The MongoDB driver never recovers after an initial connection failure (`MongoTopologyClosedError`). `server/db.js` now uses proxied collection handles and a health monitor that replaces the client.
+- "New file" with no row selected created the file inside the first folder. It now creates it at the root.
+- The status no longer reports "error" when the server is merely unreachable; it shows "Reconnecting…". A stale "Not saved" flag is cleared when the connection comes back.
+
+To run the remaining suites once MongoDB is available:
+
+```bash
+npm run db:up                                   # or let mongodb-memory-server download its binary
+TEST_MONGODB_URI=mongodb://127.0.0.1:27017 npm test
+E2E_MONGODB_URI=mongodb://127.0.0.1:27017 E2E_CHANNEL=chrome npm run test:e2e
+```
 
 ## Known limitations
 
 - **Single server instance.** Rooms, rate limits and revocation hooks live in one Node process. Running several instances would require sticky routing by file id or a pub/sub layer such as Redis (see DECISIONS D10).
-- **Docker not verified on this machine.** The Docker daemon wasn't running during development. `docker compose config` validates the compose file, but `npm run db:up` wasn't run here. All automated tests and the manual browser checks used `mongodb-memory-server` (MongoDB 8.3.16).
+- **Integration and E2E suites not yet executed** on this machine because no MongoDB binary could be downloaded in time (see above). The code paths are covered by tests that are written and ready.
 - **First test run downloads MongoDB** (about 925 MB on Windows) into `node_modules/.cache/mongodb-memory-server`.
 - **Undo/redo** is Monaco's own per-editor history. It isn't Yjs-aware (no `Y.UndoManager`), so undo can in rare cases revert text that a collaborator changed after you. Deferred.
 - **No content security policy.** Monaco needs inline styles and workers, and a strict CSP needs tuning. Other security headers are set.

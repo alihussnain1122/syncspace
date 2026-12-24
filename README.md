@@ -107,6 +107,16 @@ npx playwright install chromium   # first time only
 npm run test:e2e            # Playwright: two browser contexts collaborating (starts its own server + in-memory MongoDB)
 ```
 
+To use the docker compose MongoDB instead of downloading the in-memory binary (~925 MB on Windows):
+
+```bash
+npm run db:up
+TEST_MONGODB_URI=mongodb://127.0.0.1:27017 npm test          # each run uses fresh, uniquely named databases
+E2E_MONGODB_URI=mongodb://127.0.0.1:27017 E2E_CHANNEL=chrome npm run test:e2e   # E2E_CHANNEL=chrome uses installed Chrome
+```
+
+**Current verification status:** lint, production build and the unit + frontend suites (52 tests) pass. The 36 database-backed integration tests and the Playwright E2E test are written but **have not yet been run** on the development machine (MongoDB could not be downloaded in time). See [docs/PHASE_1_REPORT.md](docs/PHASE_1_REPORT.md).
+
 | Suite | Location | Covers |
 | --- | --- | --- |
 | Yjs collaboration | `tests/unit/yjs-collab.test.js` | Replica sync, concurrent and same-position inserts, duplicate delivery, offline merge, compaction |
