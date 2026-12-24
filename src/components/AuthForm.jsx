@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, safeNextPath } from '../lib/api';
 import { Button, ErrorBanner, Logo, TextField } from './ui/primitives';
 
@@ -15,6 +15,20 @@ export default function AuthForm({ mode }) {
   const [fieldErrors, setFieldErrors] = useState({});
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  // null while loading. The server enforces this setting; the UI only reflects it.
+  const [registrationEnabled, setRegistrationEnabled] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    api('/api/auth/config')
+      .then((c) => active && setRegistrationEnabled(c.registrationEnabled === true))
+      // If the setting can't be read, show the form; the server still decides.
+      .catch(() => active && setRegistrationEnabled(true));
+    return () => {
+      active = false;
+    };
+  }, []);
+  const registrationClosed = registrationEnabled === false;
 
   const set = (k) => (e) => setValues((v) => ({ ...v, [k]: e.target.value }));
 
@@ -48,6 +62,11 @@ export default function AuthForm({ mode }) {
           <p className="mt-1 text-sm text-muted">
             {isRegister ? 'Local development account for SyncSpace.' : 'Welcome back. Sign in to open your workspaces.'}
           </p>
+          {isRegister && registrationClosed ? (
+            <p role="status" className="mt-5 rounded-md border border-border bg-bg/40 p-3 text-sm text-muted" data-testid="registration-disabled">
+              Registration is disabled on this server. If you already have an account, sign in.
+            </p>
+          ) : (
           <form className="mt-5 flex flex-col gap-4" onSubmit={onSubmit} noValidate>
             {error && <ErrorBanner>{error}</ErrorBanner>}
             {isRegister && (
@@ -89,13 +108,16 @@ export default function AuthForm({ mode }) {
               {isRegister ? 'Create account' : 'Sign in'}
             </Button>
           </form>
+          )}
         </div>
-        <p className="mt-4 text-center text-sm text-muted">
-          {isRegister ? 'Already have an account? ' : 'New to SyncSpace? '}
-          <Link href={otherHref} className="font-medium text-accent hover:underline">
-            {isRegister ? 'Sign in' : 'Create an account'}
-          </Link>
-        </p>
+        {(isRegister || registrationEnabled) && (
+          <p className="mt-4 text-center text-sm text-muted">
+            {isRegister ? 'Already have an account? ' : 'New to SyncSpace? '}
+            <Link href={otherHref} className="font-medium text-accent hover:underline">
+              {isRegister ? 'Sign in' : 'Create an account'}
+            </Link>
+          </p>
+        )}
       </div>
     </main>
   );

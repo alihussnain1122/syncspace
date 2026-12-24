@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { useRoomState } from '../../lib/collab/hooks';
 import { cx } from '../ui/primitives';
 import { IconClose } from '../ui/icons';
@@ -15,6 +15,21 @@ function TabIndicator({ session }) {
 
 export default function EditorTabs({ tabs, activeId, getSession, onSelect, onClose }) {
   const refs = useRef(new Map());
+  const stripRef = useRef(null);
+
+  // Keep the whole active tab (label and close button) visible when the strip
+  // is wider than the screen: on switching tabs, and when the strip narrows
+  // (window resize, device rotation, sidebar opening).
+  useEffect(() => {
+    const reveal = () =>
+      refs.current.get(activeId)?.parentElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    reveal();
+    const strip = stripRef.current;
+    if (!strip || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [activeId, tabs.length]);
 
   function onKeyDown(e, index) {
     let next = null;
@@ -37,7 +52,7 @@ export default function EditorTabs({ tabs, activeId, getSession, onSelect, onClo
   if (!tabs.length) return <div className="h-9 shrink-0 border-b border-border bg-panel" />;
 
   return (
-    <div className="scroll-thin flex h-9 shrink-0 overflow-x-auto overflow-y-hidden border-b border-border bg-panel" role="tablist" aria-label="Open files">
+    <div ref={stripRef} className="scroll-thin flex h-9 shrink-0 overflow-x-auto overflow-y-hidden border-b border-border bg-panel" role="tablist" aria-label="Open files">
       {tabs.map((t, i) => {
         const active = t.id === activeId;
         return (
@@ -64,7 +79,7 @@ export default function EditorTabs({ tabs, activeId, getSession, onSelect, onClo
                 }
               }}
               onKeyDown={(e) => onKeyDown(e, i)}
-              className="flex h-full max-w-[220px] items-center gap-2 pl-3 pr-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
+              className="flex h-full max-w-[150px] items-center gap-2 pl-3 pr-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent sm:max-w-[220px]"
               data-testid={`tab-${t.name}`}
             >
               <span className="truncate">{t.name}</span>

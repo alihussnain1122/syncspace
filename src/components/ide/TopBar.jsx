@@ -6,18 +6,40 @@ import { Avatar, cx, Logo } from '../ui/primitives';
 import { IconSidebar, IconUsers } from '../ui/icons';
 import { StatusIndicator } from './StatusIndicator';
 
+// Up to 5 avatars (3 on small screens) plus a "+n" count. The label always
+// lists everyone, so no collaborator is hidden from assistive technology.
+const MAX_AVATARS = 5;
+const MAX_AVATARS_SMALL = 3;
+
 function PresenceStack({ users }) {
   if (!users.length) return null;
-  const shown = users.slice(0, 5);
+  const shown = users.slice(0, MAX_AVATARS);
   const extra = users.length - shown.length;
+  const extraSmall = users.length - Math.min(users.length, MAX_AVATARS_SMALL);
   return (
-    <div className="flex items-center" aria-label={`Online: ${users.map((u) => (u.isLocal ? `${u.name} (you)` : u.name)).join(', ')}`} data-testid="presence">
+    <div
+      className="flex shrink-0 items-center"
+      role="group"
+      aria-label={`Online: ${users.map((u) => (u.isLocal ? `${u.name} (you)` : u.name)).join(', ')}`}
+      data-testid="presence"
+    >
       <div className="flex -space-x-1.5">
-        {shown.map((u) => (
-          <Avatar key={u.id} name={u.name} color={u.color} size={24} ring title={u.isLocal ? `${u.name} (you)` : `${u.name} — online`} />
+        {shown.map((u, i) => (
+          <span key={u.id} className={i >= MAX_AVATARS_SMALL ? 'hidden sm:inline-flex' : 'inline-flex'}>
+            <Avatar name={u.name} color={u.color} size={24} ring title={u.isLocal ? `${u.name} (you)` : `${u.name} — online`} />
+          </span>
         ))}
       </div>
-      {extra > 0 && <span className="ml-1.5 text-xs text-muted">+{extra}</span>}
+      {extraSmall > 0 && (
+        <span className="ml-1.5 text-xs text-muted sm:hidden" aria-hidden="true">
+          +{extraSmall}
+        </span>
+      )}
+      {extra > 0 && (
+        <span className="ml-1.5 hidden text-xs text-muted sm:inline" aria-hidden="true">
+          +{extra}
+        </span>
+      )}
     </div>
   );
 }
@@ -41,7 +63,7 @@ function UserMenu({ user, onLogout }) {
     };
   }, [open]);
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative shrink-0" ref={ref}>
       <button
         type="button"
         aria-haspopup="menu"
@@ -73,37 +95,38 @@ function UserMenu({ user, onLogout }) {
 
 export default function TopBar({ workspace, user, onlineUsers, status, sidebarOpen, onToggleSidebar, onOpenMembers, onLogout }) {
   return (
-    <header className="flex h-11 shrink-0 items-center gap-3 border-b border-border bg-panel px-3">
+    <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-panel px-2 sm:gap-3 sm:px-3">
       <button
         type="button"
         onClick={onToggleSidebar}
         aria-label={sidebarOpen ? 'Hide sidebar (Ctrl+B)' : 'Show sidebar (Ctrl+B)'}
         aria-pressed={sidebarOpen}
         title={sidebarOpen ? 'Hide sidebar (Ctrl+B)' : 'Show sidebar (Ctrl+B)'}
-        className={cx('flex h-7 w-7 items-center justify-center rounded hover:bg-hover', sidebarOpen ? 'text-fg' : 'text-muted')}
+        className={cx('flex h-7 w-7 shrink-0 items-center justify-center rounded hover:bg-hover', sidebarOpen ? 'text-fg' : 'text-muted')}
       >
         <IconSidebar />
       </button>
-      <Link href="/" className="rounded px-1 hover:opacity-90" aria-label="SyncSpace — all workspaces">
-        <Logo />
+      <Link href="/" className="shrink-0 rounded px-1 hover:opacity-90" aria-label="SyncSpace — all workspaces">
+        <Logo wordmarkClassName="hidden sm:inline" />
       </Link>
-      <span className="text-border-strong" aria-hidden="true">
+      <span className="hidden text-border-strong sm:inline" aria-hidden="true">
         /
       </span>
       <h1 className="min-w-0 truncate text-sm font-medium text-fg" data-testid="workspace-name">
         {workspace?.name || '…'}
       </h1>
-      <div className="ml-auto flex items-center gap-3">
-        <StatusIndicator status={status} />
-        <span className="h-4 w-px bg-border" aria-hidden="true" />
+      <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
+        <StatusIndicator status={status} compact />
+        <span className="hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
         <PresenceStack users={onlineUsers} />
         <button
           type="button"
           onClick={onOpenMembers}
-          className="flex h-7 items-center gap-1.5 rounded px-2 text-xs font-medium text-muted hover:bg-hover hover:text-fg"
+          title="Members"
+          className="flex h-7 shrink-0 items-center gap-1.5 rounded px-1.5 text-xs font-medium text-muted hover:bg-hover hover:text-fg sm:px-2"
         >
-          <IconUsers />
-          Members
+          <IconUsers aria-hidden="true" />
+          <span className="sr-only sm:not-sr-only">Members</span>
         </button>
         <UserMenu user={user} onLogout={onLogout} />
       </div>

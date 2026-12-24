@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { addMember, createFile, createWorkspace, registerUser, request, startMongo, startServer } from '../helpers/harness.js';
+import { ORIGIN, addMember, createFile, createWorkspace, registerUser, request, startMongo, startServer } from '../helpers/harness.js';
+import { loadConfig } from '../../server/config.js';
 
 let mongod;
 let server;
@@ -250,4 +251,61 @@ describe('database outage', () => {
       await down.stop();
     }
   }, 20000);
+});
+
+describe('registration policy', () => {
+  // Servers share one database; allowRegistration comes from loadConfig with
+  // the given environment, exactly as server.js resolves it.
+  const policy = (env) =>
+    loadConfig({ MONGODB_URI: 'mongodb://127.0.0.1:27017/x', APP_ORIGIN: ORIGIN, ...env }, { loadDotEnv: false }).allowRegistration;
+  const credentials = (tag) => ({ email: `${tag}-${Date.now()}@example.test`, password: 'correct horse battery', name: tag });
+
+  async function withServer(env, fn) {
+    const s = await startServer(mongod.getUri(), { dbName: 'registration-test', configOverrides: { allowRegistration: policy(env) } });
+    try {
+      await fn(s);
+    } finally {
+      await s.stop();
+    }
+  }
+
+  it('development default: registration is open', async () => {
+    await withServer({ NODE_ENV: 'development' }, async (s) => {
+      expect((await request(s.baseUrl, '/api/auth/config')).json).toEqual({ registrationEnabled: true });
+      const res = await request(s.baseUrl, '/api/auth/register', { method: 'POST', body: credentials('devuser') });
+      expect(res.status).toBe(201);
+    });
+  });
+
+  it('production default: the API refuses registration but existing users can still sign in', async () => {
+    let existing;
+    await withServer({ NODE_ENV: 'development' }, async (s) => {
+      existing = credentials('existing');
+      expect((await request(s.baseUrl, '/api/auth/register', { method: 'POST', body: existing })).status).toBe(201);
+    });
+
+    await withServer({ NODE_ENV: 'production' }, async (s) => {
+      expect((await request(s.baseUrl, '/api/auth/config')).json).toEqual({ registrationEnabled: false });
+
+      const blocked = credentials('blocked');
+      const res = await request(s.baseUrl, '/api/auth/register', { method: 'POST', body: blocked });
+      expect(res.status).toBe(403);
+      expect(res.json.error.code).toBe('registration_disabled');
+      expect(res.headers.get('set-cookie')).toBeNull();
+      expect(await s.db.users.countDocuments({ email: blocked.email })).toBe(0);
+
+      const login = await request(s.baseUrl, '/api/auth/login', { method: 'POST', body: { email: existing.email, password: existing.password } });
+      expect(login.status).toBe(200);
+      const me = await request(s.baseUrl, '/api/auth/me', { cookie: login.headers.get('set-cookie').split(';')[0] });
+      expect(me.json.user.email).toBe(existing.email);
+    });
+  });
+
+  it('production with ALLOW_REGISTRATION=true: registration is open', async () => {
+    await withServer({ NODE_ENV: 'production', ALLOW_REGISTRATION: 'true' }, async (s) => {
+      expect((await request(s.baseUrl, '/api/auth/config')).json).toEqual({ registrationEnabled: true });
+      const res = await request(s.baseUrl, '/api/auth/register', { method: 'POST', body: credentials('optin') });
+      expect(res.status).toBe(201);
+    });
+  });
 });

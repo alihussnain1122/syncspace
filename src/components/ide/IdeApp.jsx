@@ -7,9 +7,11 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { api, ApiError, loginUrl } from '../../lib/api';
 import { FileSession, WorkspaceSession } from '../../lib/collab/FileSession';
 import { remoteCursorCss, uniqueUsers, useAwarenessPeers, useRoomState, useRoomStatus } from '../../lib/collab/hooks';
+import { useMediaQuery } from '../../lib/useMediaQuery';
 import { useSession } from '../../lib/useSession';
 import { Button, Dialog, FullPageLoading, FullPageMessage, Logo, Spinner } from '../ui/primitives';
 import EditorTabs from './EditorTabs';
+import ExplorerDrawer from './ExplorerDrawer';
 import FileExplorer, { pathOf } from './FileExplorer';
 import MembersDialog from './MembersDialog';
 import StatusBar from './StatusBar';
@@ -90,6 +92,9 @@ export default function IdeApp({ workspaceId }) {
   const [tabs, setTabs] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  // Below 768px the Explorer is a drawer over the editor instead of a column.
+  const wide = useMediaQuery('(min-width: 768px)');
+  const closeSidebar = useCallback(() => setSidebarOpen(false), []);
   const [membersOpen, setMembersOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
@@ -402,11 +407,10 @@ export default function IdeApp({ workspaceId }) {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Collapse the sidebar by default on narrow screens.
+  // Narrow screens start (and, after resizing down, continue) with the drawer closed.
   useEffect(() => {
-
-    if (window.innerWidth < 768) setSidebarOpen(false);
-  }, []);
+    if (!wide) setSidebarOpen(false);
+  }, [wide]);
 
   // --- render ---------------------------------------------------------------
   if (session.status === 'loading') return <FullPageLoading label="Loading workspace…" />;
@@ -447,6 +451,30 @@ export default function IdeApp({ workspaceId }) {
   const activeFile = activeId ? { id: activeId, name: activeNode?.name || '' } : null;
   const readOnly = !activeState?.everSynced || !!activeState?.fatal;
 
+  const explorer = (
+    <FileExplorer
+      workspaceName={workspace.data?.name}
+      nodes={tree.nodes}
+      status={tree.status}
+      error={tree.error}
+      onRetry={() => loadTree()}
+      activeFileId={activeId}
+      presenceByFile={presenceByFile}
+      onOpenFile={(node) => {
+        openFile(node);
+        // On narrow screens the drawer gets out of the way once a file is chosen.
+        if (!wide && node.type === 'file') closeSidebar();
+      }}
+      onCreate={createNode}
+      onRename={renameNode}
+      onRequestDelete={(node) => {
+        setDeleteState({ busy: false, error: null });
+        setPendingDelete(node);
+      }}
+      onCollapseSidebar={closeSidebar}
+    />
+  );
+
   return (
     <div className="flex h-full flex-col" data-testid="ide">
       <TopBar
@@ -460,27 +488,12 @@ export default function IdeApp({ workspaceId }) {
         onLogout={session.logout}
       />
       <div className="flex min-h-0 flex-1">
-        {sidebarOpen && (
+        {sidebarOpen && wide && (
           <aside className="w-64 shrink-0 border-r border-border bg-panel lg:w-72" data-testid="sidebar">
-            <FileExplorer
-              workspaceName={workspace.data?.name}
-              nodes={tree.nodes}
-              status={tree.status}
-              error={tree.error}
-              onRetry={() => loadTree()}
-              activeFileId={activeId}
-              presenceByFile={presenceByFile}
-              onOpenFile={openFile}
-              onCreate={createNode}
-              onRename={renameNode}
-              onRequestDelete={(node) => {
-                setDeleteState({ busy: false, error: null });
-                setPendingDelete(node);
-              }}
-              onCollapseSidebar={() => setSidebarOpen(false)}
-            />
+            {explorer}
           </aside>
         )}
+        {sidebarOpen && !wide && <ExplorerDrawer onClose={closeSidebar}>{explorer}</ExplorerDrawer>}
         <main className="flex min-w-0 flex-1 flex-col bg-[#16171b]">
           <EditorTabs tabs={tabItems} activeId={activeId} getSession={getSession} onSelect={setActiveId} onClose={closeTab} />
           <div className="relative min-h-0 flex-1">

@@ -28,8 +28,14 @@ Yjs, presence, and MongoDB persistence with an accurate save indicator.
 - Node.js 20.9 or newer (developed on Node 24)
 - npm 10 or newer
 - MongoDB, through either option:
-  - Docker Desktop, using the included `docker-compose.yml` (recommended), or
-  - a local `mongod` listening on `127.0.0.1:27017`
+  - Docker Desktop, using the included `docker-compose.yml`, or
+  - an existing local `mongod` (for example on `127.0.0.1:27017`); set `MONGODB_URI` if it lives elsewhere
+
+> **Docker status:** `docker compose config` validates the compose file, but the
+> full `npm run db:up` startup (pulling `mongo:7` and running the container) has
+> **not** been verified for Phase 1. All database tests ran against a real
+> `mongod` 8.3 binary started by `mongodb-memory-server`. If Docker is
+> unavailable or slow, use an existing local MongoDB instead.
 
 The automated tests don't need Docker. They download a MongoDB binary through
 `mongodb-memory-server` on the first run.
@@ -39,7 +45,9 @@ The automated tests don't need Docker. They download a MongoDB binary through
 ```bash
 npm install
 cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
-npm run db:up               # starts MongoDB 7 in Docker on 127.0.0.1:27017
+npm run db:up               # starts MongoDB 7 in Docker on 127.0.0.1:27017 (not verified; see above)
+# or, with an existing MongoDB: set MONGODB_URI in .env, e.g.
+# MONGODB_URI=mongodb://127.0.0.1:27017/syncspace
 ```
 
 `.env.example` lists every variable. The defaults work for local development.
@@ -51,7 +59,7 @@ npm run db:up               # starts MongoDB 7 in Docker on 127.0.0.1:27017
 | `APP_ORIGIN` | `http://localhost:3000` | The API and WebSocket server reject writes and upgrades from any other origin. Required in production |
 | `SESSION_TTL_DAYS` | `7` | |
 | `COOKIE_SECURE` | `false` in dev, `true` in prod | Production refuses `false` |
-| `ALLOW_REGISTRATION` | `true` | |
+| `ALLOW_REGISTRATION` | `true` in dev, `false` in prod | Enforced by the API (`POST /api/auth/register` returns 403 when disabled; sign-in is unaffected). Set `true` explicitly to allow sign-ups in production. Any value other than `true`/`false` is rejected at startup |
 
 ## Run
 
@@ -70,7 +78,7 @@ then reports "database unavailable" and reconnects once MongoDB is back.
 
 ## Try it with two users
 
-1. Start MongoDB and the app (`npm run db:up`, then `npm run dev`).
+1. Start MongoDB (`npm run db:up`, or an existing local MongoDB) and the app (`npm run dev`). Registration is open by default in development; with `NODE_ENV=production` set `ALLOW_REGISTRATION=true` to sign up the two users.
 2. **Alice**: open `http://localhost:3000` in a normal window. Choose **Create an account** and sign up as Alice.
 3. **Bob**: open a private/incognito window, or another browser, so the cookies are separate. Register as Bob.
 4. As Alice, create a workspace. The IDE opens with `README.md`.
@@ -104,19 +112,19 @@ The top bar and status bar show the active file's state:
 npm test                    # Vitest: unit, integration (real server + in-memory MongoDB), frontend
 npm run lint                # ESLint (next/core-web-vitals)
 npx playwright install chromium   # first time only
-npm run test:e2e            # Playwright: two browser contexts collaborating (starts its own server + in-memory MongoDB)
+npm run test:e2e            # Playwright: two-browser collaboration + responsive layout (starts its own server + in-memory MongoDB)
 ```
 
-The first test run needs a MongoDB binary. On Windows the official archive is ~925 MB; `npm run test:fetch-mongod` downloads only `mongod.exe` from it (~33 MB, CRC-32 verified, retried in 2 MB chunks) into the cache mongodb-memory-server uses. To use the docker compose MongoDB instead:
+The first test run needs a MongoDB binary. On Windows the official archive is ~925 MB; `npm run test:fetch-mongod` downloads only `mongod.exe` from it (~33 MB, CRC-32 verified, retried in 2 MB chunks) into the cache mongodb-memory-server uses. To use an existing MongoDB (local install, or the docker compose service) instead:
 
 ```bash
 npm run test:fetch-mongod   # Windows only; elsewhere the library's own download is small
-npm run db:up
+npm run db:up               # or skip this and point at any running MongoDB
 TEST_MONGODB_URI=mongodb://127.0.0.1:27017 npm test          # each run uses fresh, uniquely named databases
 E2E_MONGODB_URI=mongodb://127.0.0.1:27017 E2E_CHANNEL=chrome npm run test:e2e   # E2E_CHANNEL=chrome uses installed Chrome
 ```
 
-**Current verification status:** lint, production build and all 93 Vitest tests (57 unit/frontend + 36 integration against a real `mongod`) pass, and the Playwright E2E passes against both the production build and the dev server (5 of 5 consecutive runs each on the final code). Details and remaining limitations: [docs/PHASE_1_REPORT.md](docs/PHASE_1_REPORT.md).
+**Current verification status:** lint, production build and all 104 Vitest tests (65 unit/frontend + 39 integration against a real `mongod` via mongodb-memory-server) pass, and both Playwright specs (two-browser collaboration, responsive layout at 1440/1024/768/390 px) pass against the production build and the dev server (3 of 3 consecutive runs each). The Docker startup path (`npm run db:up`) has not been verified; only `docker compose config` was checked. Details and remaining limitations: [docs/PHASE_1_REPORT.md](docs/PHASE_1_REPORT.md).
 
 | Suite | Location | Covers |
 | --- | --- | --- |
@@ -127,7 +135,10 @@ E2E_MONGODB_URI=mongodb://127.0.0.1:27017 E2E_CHANNEL=chrome npm run test:e2e   
 | API and authorization | `tests/integration/api.test.js` | Auth, cookies, CSRF and origin checks, membership checks, path traversal, database outage |
 | Realtime | `tests/integration/collab.test.js` | Scenarios A–F, presence, room authorization, revocation, persistence, restart, crash after Saved, reconnect |
 | Frontend | `tests/frontend/*.test.jsx` | IDE shell, explorer, tabs, status states, error states |
+| Configuration | `tests/unit/config.test.js` | Registration default per environment, explicit override, invalid values rejected |
+| Registration policy | `tests/integration/api.test.js` | Server enforces disabled registration (403) while sign-in keeps working |
 | E2E | `tests/e2e/collab.spec.js` | Two real browsers: invite, edit both ways, concurrent typing, remote cursor label, presence, reload, non-member rejection |
+| Responsive E2E | `tests/e2e/responsive.spec.js` | 1440/1024/768/390 px: no overflow, usable editor width, controls on screen, dialogs fit, mobile Explorer drawer keyboard behavior |
 
 ## Project layout
 
@@ -162,4 +173,5 @@ changes.
 - Every API call and every WebSocket upgrade checks the session and workspace membership on the server. Room names are only lookup keys.
 - Removing a member, deleting a file, or logging out disconnects the affected live sockets immediately.
 - Each user's name and color in presence come from the server, so they can't be spoofed.
+- Self-registration is off by default in production (`ALLOW_REGISTRATION`), enforced by the API.
 - Login and registration are rate limited, and request bodies are size limited. Error responses never include stack traces or database details.

@@ -109,14 +109,14 @@ export function Avatar({ name, color, size = 24, ring, title }) {
   );
 }
 
-export function Logo({ className }) {
+export function Logo({ className, wordmarkClassName }) {
   return (
     <span className={cx('inline-flex items-center gap-2 font-semibold tracking-tight text-fg', className)}>
       <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
         <rect x="2" y="2" width="20" height="20" rx="5" fill="#23252b" stroke="#3a3d45" />
         <path d="M8 8.5h6.5a2 2 0 0 1 0 4H9.5a2 2 0 0 0 0 4H16" stroke="#6ea8fe" strokeWidth="2" fill="none" strokeLinecap="round" />
       </svg>
-      SyncSpace
+      <span className={wordmarkClassName}>SyncSpace</span>
     </span>
   );
 }
@@ -154,7 +154,7 @@ export function Dialog({ open, onClose, title, description, children, footer, in
       onClick={(e) => {
         if (e.target === ref.current) onClose();
       }}
-      className="m-auto w-[min(440px,calc(100vw-2rem))] rounded-lg border border-border bg-surface p-0 text-fg shadow-2xl backdrop:bg-black/60"
+      className="m-auto max-h-[calc(100dvh-2rem)] w-[min(440px,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-border bg-surface p-0 text-fg shadow-2xl backdrop:bg-black/60"
     >
       <div className="p-5">
         <h2 id={titleId} className="text-base font-semibold">

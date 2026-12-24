@@ -15,8 +15,12 @@ const DOT = {
 
 const BUSY = new Set(['connecting', 'syncing', 'reconnecting', 'saving']);
 
-/** Compact connection/save indicator. Announces changes politely to screen readers. */
-export function StatusIndicator({ status, className, showDetail = false }) {
+/**
+ * Compact connection/save indicator. Announces changes politely to screen readers.
+ * With `compact`, only the dot is visible below the sm breakpoint; the label
+ * stays available to screen readers and in the tooltip.
+ */
+export function StatusIndicator({ status, className, showDetail = false, compact = false }) {
   if (!status || !status.label) return null;
   return (
     <span
@@ -32,7 +36,7 @@ export function StatusIndicator({ status, className, showDetail = false }) {
       ) : (
         <span className={cx('h-2 w-2 rounded-full', DOT[status.kind] || 'bg-subtle')} aria-hidden="true" />
       )}
-      <span>{status.label}</span>
+      <span className={compact ? 'sr-only sm:not-sr-only' : undefined}>{status.label}</span>
       {showDetail && status.detail && <span className="hidden text-subtle lg:inline">— {status.detail}</span>}
     </span>
   );

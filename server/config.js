@@ -39,7 +39,13 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
   const cookieSecure = env.COOKIE_SECURE ? env.COOKIE_SECURE === 'true' : production;
   if (production && !cookieSecure) errors.push('COOKIE_SECURE must not be false in production.');
 
-  const allowRegistration = (env.ALLOW_REGISTRATION ?? 'true') === 'true';
+  // Open self-registration is a development convenience: on by default in
+  // development, off by default in production unless explicitly enabled.
+  const registrationSetting = env.ALLOW_REGISTRATION;
+  if (registrationSetting !== undefined && registrationSetting !== 'true' && registrationSetting !== 'false') {
+    errors.push('ALLOW_REGISTRATION must be "true" or "false".');
+  }
+  const allowRegistration = registrationSetting === undefined ? !production : registrationSetting === 'true';
 
   if (errors.length) {
     const err = new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);

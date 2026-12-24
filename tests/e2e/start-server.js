@@ -15,6 +15,9 @@ process.env.MONGODB_URI = mongod
 process.env.PORT = process.env.E2E_PORT || '3100';
 process.env.APP_ORIGIN = `http://localhost:${process.env.PORT}`;
 process.env.HOST = 'localhost';
+// The E2E registers its users, so this isolated test server opts in explicitly
+// (production defaults to registration disabled).
+process.env.ALLOW_REGISTRATION = 'true';
 if (process.env.E2E_PROD === '1') {
   process.argv.push('--production');
   // Chromium accepts Secure cookies on http://localhost, so production cookie settings work here.
