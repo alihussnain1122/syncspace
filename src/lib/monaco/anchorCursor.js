@@ -1,22 +1,14 @@
-import * as Y from 'yjs';
+import { captureSelection, resolveSelection } from '../collab/caret.js';
 import { monaco } from './setup';
 
 /**
  * Keeps the local cursor attached to the user's own text when remote edits
- * arrive.
- *
- * y-monaco re-anchors the selection with right-associated relative positions,
- * so a collaborator's character inserted exactly at our cursor (e.g. both
- * people typing at the end of a file) pushes the cursor past it, and the next
- * local keystroke lands after the remote one: the two users' text interleaves
- * character by character. Here a collapsed cursor (and a selection's end)
- * associates with the character on its left instead, so remote text inserted
- * at the caret appears after it and each person's typing stays contiguous.
+ * arrive (see src/lib/collab/caret.js for the anchoring rule and its tests).
  *
  * Only remote transactions are handled. The saved selection is keyed to the
  * transaction it was captured for, because Yjs may open nested (local)
  * transactions before observers run. Must be registered after the
- * MonacoBinding so its observer runs after y-monaco's.
+ * MonacoBinding so its observer runs after y-monaco's and has the last word.
  *
  * @returns {() => void} dispose
  */
@@ -30,12 +22,7 @@ export function anchorLocalCursor(editor, model, ytext) {
     if (!sel) return;
     const start = model.getOffsetAt(sel.getStartPosition());
     const end = model.getOffsetAt(sel.getEndPosition());
-    saved = {
-      tr,
-      start: Y.createRelativePositionFromTypeIndex(ytext, start, start === end ? -1 : 0),
-      end: Y.createRelativePositionFromTypeIndex(ytext, end, -1),
-      direction: sel.getDirection(),
-    };
+    saved = { tr, selection: captureSelection(ytext, start, end), direction: sel.getDirection() };
   };
 
   const onText = (event) => {
@@ -43,11 +30,10 @@ export function anchorLocalCursor(editor, model, ytext) {
     if (!current || current.tr !== event.transaction) return;
     saved = null;
     if (editor.getModel() !== model) return;
-    const start = Y.createAbsolutePositionFromRelativePosition(current.start, doc);
-    const end = Y.createAbsolutePositionFromRelativePosition(current.end, doc);
-    if (!start || !end || start.type !== ytext || end.type !== ytext) return;
-    const s = model.getPositionAt(start.index);
-    const e = model.getPositionAt(Math.max(start.index, end.index));
+    const range = resolveSelection(ytext, current.selection);
+    if (!range) return;
+    const s = model.getPositionAt(range.start);
+    const e = model.getPositionAt(range.end);
     editor.setSelection(monaco.Selection.createWithDirection(s.lineNumber, s.column, e.lineNumber, e.column, current.direction));
   };
 

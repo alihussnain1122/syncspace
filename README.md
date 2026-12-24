@@ -107,7 +107,7 @@ npx playwright install chromium   # first time only
 npm run test:e2e            # Playwright: two browser contexts collaborating (starts its own server + in-memory MongoDB)
 ```
 
-The first test run needs a MongoDB binary. On Windows the official archive is ~925 MB; `npm run test:fetch-mongod` downloads only `mongod.exe` from it (~33 MB, CRC-verified) into the cache mongodb-memory-server uses. To use the docker compose MongoDB instead:
+The first test run needs a MongoDB binary. On Windows the official archive is ~925 MB; `npm run test:fetch-mongod` downloads only `mongod.exe` from it (~33 MB, CRC-32 verified, retried in 2 MB chunks) into the cache mongodb-memory-server uses. To use the docker compose MongoDB instead:
 
 ```bash
 npm run test:fetch-mongod   # Windows only; elsewhere the library's own download is small
@@ -116,11 +116,12 @@ TEST_MONGODB_URI=mongodb://127.0.0.1:27017 npm test          # each run uses fre
 E2E_MONGODB_URI=mongodb://127.0.0.1:27017 E2E_CHANNEL=chrome npm run test:e2e   # E2E_CHANNEL=chrome uses installed Chrome
 ```
 
-**Current verification status:** lint, production build and all 88 Vitest tests (52 unit/frontend + 36 integration against a real `mongod`) pass. The Playwright E2E passes against the production build (7 of 7 runs) and the dev server (5 of 6 runs; one unexplained failure, see the report). Details: [docs/PHASE_1_REPORT.md](docs/PHASE_1_REPORT.md).
+**Current verification status:** lint, production build and all 93 Vitest tests (57 unit/frontend + 36 integration against a real `mongod`) pass, and the Playwright E2E passes against both the production build and the dev server (5 of 5 consecutive runs each on the final code). Details and remaining limitations: [docs/PHASE_1_REPORT.md](docs/PHASE_1_REPORT.md).
 
 | Suite | Location | Covers |
 | --- | --- | --- |
 | Yjs collaboration | `tests/unit/yjs-collab.test.js` | Replica sync, concurrent and same-position inserts, duplicate delivery, offline merge, compaction |
+| Caret anchoring | `tests/unit/caret-anchoring.test.js` | Simultaneous typing at one spot stays contiguous and converges across timings and tie-break orders |
 | Awareness | `tests/unit/awareness.test.js` | Identity and cursor propagation, departure cleanup, server-enforced identity |
 | Save status | `tests/unit/snapshot.test.js`, `status-and-validation.test.js` | Accurate Saved logic (including deletions), state mapping, input validation |
 | API and authorization | `tests/integration/api.test.js` | Auth, cookies, CSRF and origin checks, membership checks, path traversal, database outage |

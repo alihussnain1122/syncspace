@@ -4,17 +4,24 @@
 // On Windows the official archive is a ~925 MB zip, almost all of it debug
 // symbols (.pdb). A zip has a central directory at its end, so HTTP range
 // requests can read the directory and then download just the compressed
-// bin/mongod.exe entry (~33 MB). The entry is verified against the CRC-32 in
-// the official central directory and stored where mongodb-memory-server looks
-// for it, together with the .md5 sidecar the library writes after its own
-// extraction (without it the library treats the binary as corrupted).
+// bin/mongod.exe entry (~33 MB) in 2 MB range requests, each retried up to 5
+// times. The inflated binary must match the size and CRC-32 recorded in the
+// archive's central directory. That is an integrity check against corrupted
+// or truncated transfers; authenticity rests on HTTPS to fastdl.mongodb.org,
+// as with mongodb-memory-server's own download (MongoDB's published SHA-256
+// covers the whole archive, so it cannot be checked for a single entry).
+//
+// Nothing is written unless verification passes. The binary is written to a
+// temporary file and renamed into place, then the .md5 sidecar that
+// mongodb-memory-server writes after its own extraction is added (without the
+// sidecar the library treats the binary as corrupted and deletes it).
 //
 // Other platforms ship .tgz archives (no random access) that are far smaller;
 // there the library's normal download is used.
 //
 // Usage: npm run test:fetch-mongod
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { crc32, inflateRawSync } from 'node:zlib';
 import mmsConfig from 'mongodb-memory-server-core/lib/util/resolveConfig.js';
@@ -43,38 +50,47 @@ if (existsSync(target) && existsSync(`${target}.md5`)) {
 
 const CHUNK = 2 * 1024 * 1024;
 
+const MAX_ATTEMPTS = 5;
+
+async function withRetry(what, fn) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (attempt >= MAX_ATTEMPTS) throw new Error(`${what} failed after ${MAX_ATTEMPTS} attempts: ${err.message}`);
+      console.warn(`  retrying ${what} (attempt ${attempt} failed: ${err.message})`);
+      await new Promise((r) => setTimeout(r, 1000 * attempt));
+    }
+  }
+}
+
 async function rangeOnce(start, end) {
   const res = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal: AbortSignal.timeout(300_000) });
-  if (res.status !== 206) throw new Error(`Range request failed: HTTP ${res.status}`);
+  if (res.status !== 206) throw new Error(`HTTP ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length !== end - start + 1) throw new Error(`Short read: ${buf.length} of ${end - start + 1} bytes`);
+  if (buf.length !== end - start + 1) throw new Error(`short read: ${buf.length} of ${end - start + 1} bytes`);
   return buf;
 }
 
-/** Downloads bytes [start, end] in chunks, retrying each chunk, with progress output. */
+/** Downloads bytes [start, end] in CHUNK-sized range requests, retrying each one. */
 async function range(start, end, { progress = false } = {}) {
   const parts = [];
   for (let pos = start; pos <= end; pos += CHUNK) {
     const last = Math.min(end, pos + CHUNK - 1);
-    for (let attempt = 1; ; attempt++) {
-      try {
-        parts.push(await rangeOnce(pos, last));
-        break;
-      } catch (err) {
-        if (attempt >= 5) throw err;
-        console.warn(`  retrying bytes ${pos}-${last} (${err.message})`);
-        await new Promise((r) => setTimeout(r, 2000 * attempt));
-      }
-    }
+    parts.push(await withRetry(`bytes ${pos}-${last}`, () => rangeOnce(pos, last)));
     if (progress) process.stdout.write(`\r  ${(((last - start + 1) / (end - start + 1)) * 100).toFixed(0)}%`);
   }
   if (progress) process.stdout.write('\n');
   return Buffer.concat(parts);
 }
 
-const head = await fetch(url, { method: 'HEAD' });
-if (!head.ok) throw new Error(`Archive not found: HTTP ${head.status} for ${url}`);
-const size = Number(head.headers.get('content-length'));
+const size = await withRetry('HEAD request', async () => {
+  const res = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(60_000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  const n = Number(res.headers.get('content-length'));
+  if (!Number.isSafeInteger(n) || n < 22) throw new Error('missing or invalid Content-Length');
+  return n;
+});
 
 // End of central directory (+ zip64 locator) lives in the last bytes.
 const tailStart = Math.max(0, size - 65_536);
@@ -85,6 +101,7 @@ let cdSize = tail.readUInt32LE(eocd + 12);
 let cdOffset = tail.readUInt32LE(eocd + 16);
 if (cdOffset === 0xffffffff || cdSize === 0xffffffff) {
   const z64 = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 0x06, 0x06]));
+  if (z64 < 0) throw new Error('Zip64 end of central directory not found');
   cdSize = Number(tail.readBigUInt64LE(z64 + 40));
   cdOffset = Number(tail.readBigUInt64LE(z64 + 48));
 }
@@ -109,9 +126,13 @@ for (let p = 0; p + 46 <= cd.length && cd.readUInt32LE(p) === 0x02014b50; ) {
   p += 46 + nameLen + extraLen + commentLen;
 }
 if (!entry || entry.method !== 8) throw new Error('bin/mongod.exe (deflate) not found in the archive');
+if ([entry.compressed, entry.uncompressed, entry.offset].includes(0xffffffff)) {
+  throw new Error('bin/mongod.exe uses zip64 sizes, which this script does not support');
+}
 
 console.log(`Downloading mongod.exe ${version}: ${(entry.compressed / 1e6).toFixed(1)} MB of a ${(size / 1e6).toFixed(0)} MB archive...`);
 const local = await range(entry.offset, entry.offset + 29);
+if (local.readUInt32LE(0) !== 0x04034b50) throw new Error('Bad local file header for bin/mongod.exe');
 const dataStart = entry.offset + 30 + local.readUInt16LE(26) + local.readUInt16LE(28);
 const data = inflateRawSync(await range(dataStart, dataStart + entry.compressed - 1, { progress: true }));
 if (data.length !== entry.uncompressed || crc32(data) >>> 0 !== entry.crc) {
@@ -119,6 +140,13 @@ if (data.length !== entry.uncompressed || crc32(data) >>> 0 !== entry.crc) {
 }
 
 mkdirSync(downloadDir, { recursive: true });
-writeFileSync(target, data);
+const tmp = `${target}.${process.pid}.tmp`;
+try {
+  writeFileSync(tmp, data);
+  rmSync(`${target}.md5`, { force: true });
+  renameSync(tmp, target);
+} finally {
+  rmSync(tmp, { force: true });
+}
 writeFileSync(`${target}.md5`, `${createHash('md5').update(data).digest('hex')} *${binaryName}\n`);
 console.log(`Verified and saved ${target}`);

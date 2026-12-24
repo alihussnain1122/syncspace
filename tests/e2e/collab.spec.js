@@ -19,8 +19,17 @@ async function register(page, u) {
   await expect(page.getByRole('heading', { name: 'Workspaces', exact: true })).toBeVisible();
 }
 
+// The document text as rendered: every visible line in on-screen order, joined
+// with "\n". Uses each line's textContent rather than the container's
+// innerText, which drops empty lines and breaks lines at the other user's
+// remote-cursor decoration, so identical documents could read differently.
 function editorText(page) {
-  return page.locator('.monaco-editor .view-lines').evaluate((el) => el.innerText.replace(/\u00a0/g, ' '));
+  return page.locator('.monaco-editor .view-lines').evaluate((el) =>
+    [...el.querySelectorAll(':scope > .view-line')]
+      .sort((x, y) => parseFloat(x.style.top) - parseFloat(y.style.top))
+      .map((line) => line.textContent.replace(/\u00a0/g, ' '))
+      .join('\n'),
+  );
 }
 
 async function typeInEditor(page, text) {

@@ -9,3 +9,10 @@ playwright-report/
 !.env.example
 *.log
 .DS_Store
+
+# MongoDB test binaries and archives (normally under node_modules/.cache)
+mongod*.exe
+mongod*.exe.md5
+mongodb-*.zip
+*.zip.downloading
+*.tmp
