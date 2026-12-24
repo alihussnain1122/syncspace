@@ -1,0 +1,356 @@
+# SyncSpace Phase 2 roadmap
+
+Status: **revision 4. All decisions final (including Q8, Q9, Q11, Q12, Q13). Implementation started: only M1-T1 (see "Implementation status" below).** Companion documents: [PHASE_2_ARCHITECTURE.md](PHASE_2_ARCHITECTURE.md) (design, migration and rollback) and [PHASE_2_DECISIONS.md](PHASE_2_DECISIONS.md) (decision record and open questions).
+
+Baseline: Phase 1 at commit `e0a9f23`. It passes 104 Vitest tests and 2 Playwright specs (production and dev). See [PHASE_1_REPORT.md](PHASE_1_REPORT.md).
+
+### Changes in revision 4
+- **Q13:** every new membership granted by someone else (direct add, invitation acceptance, ownership transfer) requires a verified email, through one `grantMembership` check. Existing Phase 1 memberships are preserved; no revocation. Unverified accounts are clearly marked. Both verification methods write durable audit records (M4-T14 to M4-T16; M4-T10 and M4-T12 updated).
+- Existing Phase 1 tests that add Bob as a member gain a **setup** step that verifies Bob first; no assertion changes (M4-T16).
+- Total estimate: about 12.5–15.5 weeks (M4 about 4 weeks).
+
+### Changes in revision 3
+- **Q8:** invitations are bound to a normalized email. Only a matching **verified** account can accept. Email verification works by system-sent mail (any SMTP server) or by audited operator attestation, and is never weakened when no mail transport exists (M4-T10 to M4-T13).
+- **Q9:** a downgraded editor with unsaved edits gets a frozen, read-only buffer, an explicit warning, and "Copy unsaved text" before anything is discarded (M4-T4).
+- **Q11:** all members (owner, editor, viewer) can read activity, through a metadata-only serializer allow-list (M6-T3).
+- **Q12:** orphaned history is detected, marked and reported, and never deleted automatically. Permanent cleanup is a separate, explicitly approved operation (M2-T15, M2-T16).
+- Total estimate: about 12–15 weeks (M4 grows by about 1 week for email verification).
+
+### Changes in revision 2
+- Approved decisions are recorded: D2-1, D2-2, D2-4, D2-5, D2-7, D2-8, D2-9, D2-11 (deferred), D2-12 (deferred) and D2-13.
+- **D2-6** search is now a separate, rebuildable index. Yjs stays the only source of truth.
+- **D2-10** CSP starts report-only, has a validation gate before enforcement, and never forces dynamic rendering.
+- **M2** has an explicit file deletion lifecycle (a fence plus state machine) that does not depend on transactions.
+- **M3** specifies tracked local origins and a property-based "never undo another user" test.
+- New: unresolved questions (§4), the migration and rollback summary (§5), and every milestone broken into independently testable tasks (§3).
+
+## 1. Objective
+
+Turn the Phase 1 foundation into a collaborative environment that a small team can trust with real work. In priority order:
+
+1. **Data safety.** Bounded documents, recoverable deletion, and no edits accepted while a file is being deleted.
+2. **Collaboration correctness.** Undo and redo only affect your own edits.
+3. **Controlled access.** Owner, editor and viewer roles enforced on REST and WebSocket, and invitation links.
+4. **Daily productivity.** Quick open, a command palette, content search, and moving files.
+5. **Operability.** CI, structured logs, metrics, a validated CSP, and account management.
+
+Phase 1 behavior is only changed where a milestone requires it. The full list is in §6.
+
+## 2. Review findings (unchanged from revision 1)
+
+### 2.1 Strengths to keep
+- Authorization is centralized and server-side (`requireMembership`, `requireNodeAccess`, upgrade-time checks). Client-supplied ids are lookup keys only.
+- The persistence design is sound: an append-only idempotent log, restore before accept, insert-then-delete compaction, and a "Saved" indicator that only reports what MongoDB has confirmed. Restart, crash and reconnect have integration tests.
+- One process, one transport, one origin, with immediate revocation of live sockets, and server-enforced presence identity.
+- A real test harness: a real `mongod`, isolated browser contexts and stable E2E text checks. The code is small (about 6.9k lines including tests).
+
+### 2.2 Verified weaknesses
+"Verified" means confirmed by reading the code or the route list. Only V3, V4 and V8 are also reproduced by tests or tool output.
+
+| # | Finding | Evidence |
+| --- | --- | --- |
+| V1 | No document size limit. Compaction writes the full state as one BSON document (16 MB cap). The failure is swallowed, and because `writesSinceCompaction` stays ≥ 100, every later flush re-encodes the full state and fails again. | `server/collab/persistence.js:135`, `:19` |
+| V2 | Monaco's undo stack is not collaboration-aware. y-monaco applies remote changes with `applyEdits`, which bypasses that stack, and Monaco does not handle the browser's native `historyUndo`/`historyRedo` input events. | `y-monaco.js:145-151` |
+| V3 | Only owner and editor roles exist. Any editor can permanently hard-delete a whole folder tree, with no trash. | `workspaces.js:229-240` |
+| V4 | No routes to delete a workspace, transfer ownership, change a password, manage sessions, or create a user while registration is closed. | `server/http/app.js:74-148` |
+| V5 | With `trust proxy` false, rate limiting keys on the socket address, so behind a proxy all users share one bucket. | `app.js:14`, `:63` |
+| V6 | Multi-step writes are not atomic: workspace creation is 4 inserts; delete is close rooms → delete files → delete updates. | `workspaces.js` |
+| V7 | Deletion race: between `filesDeleted()` (line 236) and `files.deleteMany` (line 237), a new join passes authorization and can persist updates after the history is deleted. | `workspaces.js:236-238` |
+| V8 | No CI. An intermittent Vitest startup failure ("no tests") is unexplained. | — |
+| V9 | No structured logs, request ids or metrics. | `server/*` |
+| V10 | No CSP. The static pages contain inline Next.js bootstrap scripts (`self.__next_f.push`). | `.next/server/app/login.html` |
+| V11 | Content only exists as Yjs binary, so no server-side text is available. | `doc_updates` |
+| V12 | `IdeApp.jsx` has 593 lines and 46 hook calls. | — |
+| V13 | Docker startup and HTTPS deployment are unverified, and there is no app Dockerfile. | Phase 1 report |
+| V14 | `ARCHITECTURE.md:118` says restore loads updates "in one transaction"; it is a single query. | — |
+
+### 2.3 Potential risks (not verified)
+- **P1** Memory and capacity are unknown (no load test).
+- **P2** Stale browser tabs after a deploy.
+- **P3** Multi-instance limits (deferred, D2-12).
+- **P4** The awareness `fileId` in workspace rooms is not validated (display-only).
+
+## 3. Milestones and tasks
+
+Sizes are for one developer: S = under 1 week, M = 1–2 weeks, L = 2–3 weeks. Total: about 12.5–15.5 weeks (revision 1: 10–13; plus the deletion lifecycle, CSP validation gate and spikes in revision 2; plus email verification in revision 3; plus verified identity for direct additions in revision 4).
+
+Rules for every task:
+- It can be merged and tested on its own.
+- It lists its acceptance test.
+- All 104 existing Vitest tests and both E2E specs keep passing unchanged.
+- "Spike" tasks produce a written result in `docs/PHASE_2_DECISIONS.md` (questions §Q) and no production code.
+
+```
+M1 Baseline ─► M2 Data safety ─► M4 Roles & invitations ─► M6 Activity
+     │              │                   │
+     │              └────────► M5 Search & navigation (needs M2 lifecycle; M4 permissions)
+     └─► M3 Collaborative undo (independent after M1)
+M7 Security & accounts (needs M1 CSP report data, M4 permissions)
+```
+
+### Implementation status
+
+| Task | Status | Notes |
+| --- | --- | --- |
+| M1-T1 | **Implemented locally; GitHub verification pending** (not committed or pushed) | See "M1-T1 implementation notes" below |
+| All other tasks | Not started | — |
+
+### M1. Engineering baseline (S, about 1 week)
+
+Why: V8, V9, V13, V14. Every later milestone depends on automated, observable runs.
+
+| Task | Description | Acceptance test |
+| --- | --- | --- |
+| M1-T1 | GitHub Actions workflow: lint, Vitest, build, production E2E on `ubuntu-latest`; cache npm, Chromium and `mongod` | A pull request with a deliberately failing test fails CI; the workflow fails if Vitest reports 0 executed tests |
+| M1-T2 | Structured JSON logger behind the existing `logger` interface, with key-based redaction | Unit test: a cookie, token, `password`, document text or awareness payload passed in log fields never appears in the output |
+| M1-T3 | Request id for HTTP and WebSocket upgrades; one access-log line each | Integration test: a request produces exactly one line with id, route, status and duration, and the id is echoed in `X-Request-Id` |
+| M1-T4 | Migration runner `scripts/migrate.js` and the `schema_migrations` collection, run at startup before listening; no migrations yet | Integration test: running it twice is a no-op; a failing migration stops startup with a logged error |
+| M1-T5 | Opt-in `/api/metrics` (Prometheus text format, requires `METRICS_TOKEN`) with room, connection and persistence counters | Integration test: 404 without the token; counters change after a join and a flush; no ids in labels |
+| M1-T6 | **CSP report-only** header on every response (policy in architecture §5.1) plus a same-origin report endpoint with rate limiting and size caps | Integration test: header present on pages and API; the report endpoint stores bounded entries and rejects oversized bodies |
+| M1-T7 | **Spike: Q1/Q2, CSP compatibility.** Collect reports from the full E2E (login, IDE, Monaco workers, dialogs) in dev and production builds | A written list of every violation with its source; a decision on the nonce/hash strategy (D2-10) |
+| M1-T8 | Extract tree, tab and session hooks from `IdeApp.jsx` into `src/lib/ide/` (no behavior change) | `IdeApp.jsx` under 350 lines; all existing tests unchanged |
+| M1-T9 | Fix the `ARCHITECTURE.md` "one transaction" wording; verify `npm run db:up` and record the result | Doc diff; Docker result (pass or exact failure) in the Phase 2 report |
+| M1-T10 | `X-SyncSpace-Build` header on every `/api` response and a client "reload to update" banner when it differs (D2-19) | Unit test: the banner appears only when the build id differs; integration test: header present on every route |
+
+#### M1-T1 implementation notes
+
+**Files:**
+- `.github/workflows/ci.yml`: the workflow.
+- `scripts/ci/check-vitest-report.js`: the Vitest report guard.
+- `tests/unit/ci-vitest-report.test.js`: 11 tests.
+- `README.md`: CI section and test count.
+- `.gitignore`: `vitest-report.json`.
+
+No application code or existing test changed.
+
+**Workflow:**
+- **`verify` job** (push to `main`, pull requests, manual):
+  1. `npm ci`
+  2. lint
+  3. Vitest with a JSON report
+  4. the guard (runs even if Vitest failed)
+  5. `npm run build`
+  6. Playwright E2E with `E2E_PROD=1` on bundled Chromium
+  
+  Diagnostics (`test-results/` and the Vitest report) are uploaded on failure.
+- **`e2e-dev` job** (nightly at 03:17 UTC, and manual): the same E2E against the dev server (D2-2).
+- **Security and reproducibility:** `permissions: contents: read`, `persist-credentials: false`, no secrets, no `pull_request_target`, Node 24, `NEXT_TELEMETRY_DISABLED=1`. Every action is pinned to a full commit SHA, with the tag in a comment: checkout v7.0.1, setup-node v7.2.0, cache v6.1.0, upload-artifact v7.0.2. Their input names were checked against each pinned commit's `action.yml`.
+- **Caches:**
+  - npm (setup-node);
+  - `mongod`, through `MONGOMS_DOWNLOAD_DIR` outside `node_modules`, because `npm ci` deletes `node_modules`. The cache is restored before `npm ci` because mongodb-memory-server's postinstall downloads the binary;
+  - Playwright browsers, keyed on `package-lock.json`.
+
+**Guard:** fails when the report is missing or malformed, when 0 tests were executed, when any test or test file failed (including failures in hooks such as `beforeAll`), or when any test was skipped or marked todo (the Phase 1 "integration tests reported as skipped" case). `--allow-skipped` exists for deliberate exceptions.
+
+**Verified locally** (Windows 11, Node 24.14.1):
+- lint passes;
+- the full Vitest suite run with the CI command: 115/115 passed, guard exit 0;
+- a deliberately failing temporary test: Vitest exit 1, guard exit 1, file removed afterwards;
+- a run that executes zero tests (`--passWithNoTests`): **Vitest exit 0**, guard exit 1;
+- production build passes;
+- production E2E: 2/2 passed (locally with installed Chrome; CI uses bundled Chromium);
+- workflow YAML parsed; structure and SHA pinning checked by script.
+
+**Not yet verified (needs a push, which needs your approval):**
+- the workflow actually running on GitHub;
+- the acceptance case "a pull request with a deliberately failing test fails CI";
+- cache behavior;
+- Linux-specific issues: Chromium system dependencies, the Linux `mongod` download for MongoDB 8.3.16 on `ubuntu-latest`;
+- **Q10** (whether the Vitest startup failure appears on Linux) stays open until CI has run several times.
+
+**Flakiness observed locally during M1-T1 (recorded, not fixed; outside M1-T1's scope):**
+- The Vitest startup failure ("Cannot read properties of undefined (reading 'config')", reported as "no tests") appeared in 3 consecutive single-file runs right after editing `scripts/ci/check-vitest-report.js`, then cleared without any change. Controlled runs with `fsModuleCache` on and off, after edits to the test file and to the module it imports, all passed. That hypothesis is unconfirmed and the root cause is unknown. The guard turns this failure into a red CI run instead of a false pass.
+- `tests/frontend/ide-shell.test.jsx` › "reflects honest connection states and unlocks editing after sync" failed once in a full-suite run (`expected 'connecting' to be 'syncing'`, line 125). It passed in 8 of 8 isolated runs and in 2 of 2 later full-suite runs. The test asserts synchronously right after `act()`, and under load the indicator can still show the earlier state. The likely cause is test timing (unconfirmed). If it recurs in CI, fix it in a separate task. Do not weaken the assertion or add a retry.
+
+`actionlint` was not run (not installed; downloading it was out of scope).
+
+**Proposed GitHub verification after approval:**
+1. Push the branch and confirm `verify` passes.
+2. Open a draft pull request with a deliberately failing test, confirm `verify` fails at the Vitest and guard steps, then close the pull request without merging.
+3. Trigger `e2e-dev` once manually.
+
+### M2. Data safety and deletion lifecycle (L, about 2.5–3 weeks)
+
+Why: V1, V3, V6, V7. Approved: D2-1 (replica set), D2-5 (limits), D2-7 (30-day trash). The deletion lifecycle is designed **independently of transactions** (architecture §2.3).
+
+| Task | Description | Acceptance test |
+| --- | --- | --- |
+| M2-T1 | **Spike: Q6/Q7, replica set on Docker Desktop and Windows**, member host naming, and `MongoMemoryReplSet` disk use | A documented working setup or the exact blocker; a decision on the connection string |
+| M2-T2 | Single-node replica set in Docker Compose (`--replSet rs0` with idempotent init) and tests moved to `MongoMemoryReplSet`; startup detects a missing replica set and explains the fix | All existing tests pass on the replica set; startup against a standalone server prints the remediation message |
+| M2-T3 | Pre-apply size limits (1,000,000 characters, 8 MB state), close code 4413, read-only client state, warning at 90% | Integration test: growing past the limit is refused, the server keeps the last valid state, the room still persists, other clients are unaffected, and the client shows "too large / not saved" |
+| M2-T4 | Compaction with back-off and a BSON guard (refuse to write above 15 MB and alert, never retry on every flush) | Unit test with injected failure: logged once per window, flushes succeed, no full re-encode per flush |
+| M2-T5 | Migration: audit existing documents against the limits; over-limit files are flagged, never truncated | Fixture test: an oversized Phase 1 file loads, stays readable, and refuses growth |
+| M2-T6 | `files.state` field and migration (`active` for every existing node); partial unique index on `{state:'active'}` built before the old index is dropped | Migration test on a Phase 1 fixture: idempotent; uniqueness still enforced among active nodes; trashed and active nodes can share a name |
+| M2-T7 | **Deletion fence** in the collab server: an in-memory per-file fence checked by `getRoom`, re-checked after `authorize()`, after `room.load()` and immediately before `wss.handleUpgrade` | Unit and integration tests: an upgrade that started before the fence and completes after it is rejected; a fenced room creates no new rooms |
+| M2-T8 | **Write stop** in `Room`: once fenced, sync step 2 and update messages are dropped; pending persistence is flushed (edits accepted before the fence are kept); persistence is then disabled | Integration test: edits sent after the fence never reach MongoDB; edits acknowledged before it survive restore from trash |
+| M2-T9 | **Deletion state machine** `active → deleting → trashed` using conditional updates and a `deletionId`; includes a sweep for children created concurrently under a folder being deleted | Race tests: concurrent create-in-folder during a folder delete leaves no active orphan; concurrent rename or delete of the same node → exactly one winner, the other gets 409 |
+| M2-T10 | Restore `trashed → active` (conditional update), resolving name clashes with ` (restored)` suffixes | Restored content equals the pre-delete Y.Text; clash naming tested |
+| M2-T11 | Purge `trashed → purging → removed`: history, search index entries and file record, in that order; a 30-day sweeper job (not a TTL index, because a TTL index would leave orphaned history) | Test: purge removes every `doc_updates` row **of the purged files only** (this is the approved trash purge, not orphan cleanup); a crash simulated between steps is completed on the next sweep |
+| M2-T12 | Startup recovery: nodes stuck in `deleting` complete to `trashed`; `purging` completes (history is deleted before the record, so purge creates no orphans) | Integration test seeds each stuck state and restarts; the end state is consistent; the `doc_updates` count only drops for purged files |
+| M2-T13 | Use transactions for workspace creation and for state change + activity entry (activity entries arrive in M6), as defense in depth | Fault-injection test: workspace creation leaves no partial records |
+| M2-T14 | Backup and restore procedure (`mongodump`/`mongorestore`) plus `scripts/backup.js`, which records a backup marker that migrations require | A test restores a dump into a fresh database and all Y.Texts match; migrations refuse to run without a marker newer than 24 h |
+| M2-T15 | **Orphan detection (M-006, Q12):** mark orphaned `doc_updates` with `orphan: { detectedAt, runId }`, write a `migration_reports` entry, expose a metric; the sweeper keeps detecting and marking; **nothing is deleted** | Fixture with orphans: every orphan row marked, report counts equal marked rows, the total `doc_updates` count and all row bytes are unchanged; running it again is a no-op |
+| M2-T16 | `scripts/purge-orphaned-history.js --run <id> --confirm <id>`: a separate operation, never called by migrations, the sweeper or the downgrade script; deletes only rows marked by that run whose file is still missing | Tests: refuses without a matching `--confirm`; skips rows whose file reappeared; a code-search test asserts no automatic caller exists |
+
+### M3. Collaboration-aware undo and redo (M, about 1.5 weeks)
+
+Why: V2. The design guarantees that undo only reverts transactions whose origin is the local user's own editor binding (architecture §3.1).
+
+| Task | Description | Acceptance test |
+| --- | --- | --- |
+| M3-T1 | **Spike: Q3/Q4, undo entry points.** Inventory every path into Monaco's undo: keybindings, `editor.trigger`, the F1 palette, the context menu, native `beforeinput historyUndo`, touch and the macOS menu | A written inventory, each with an interception method and a test approach |
+| M3-T2 | `Y.UndoManager` in `FileSession` with an **empty default tracked-origin set**; `MonacoHost` adds and removes its binding as a tracked origin on bind and unbind | Unit test: transactions with the provider, persistence or any other origin are never captured |
+| M3-T3 | Property test (seeded random interleavings of A and B inserts and deletes; A undoes everything) | For 500 seeds: every character B inserted that B did not delete is still present; replicas converge; A's redo restores A's state |
+| M3-T4 | Route every entry point from T1 to the UndoManager; Monaco's own stack is never used | E2E for each entry point: Alice undoes, and Bob's text remains in both editors |
+| M3-T5 | Restore selection with relative positions on stack-item pop | Unit test: after remote inserts before the caret, undo puts the caret at the right logical place |
+| M3-T6 | Undo history is kept across tab switches and cleared when the tab closes | E2E: switch away and back, then undo still works; closing and reopening starts with an empty stack |
+
+### M4. Roles, permissions, email-bound invitations and verified identity (L, about 4 weeks)
+
+Approved: D2-4 (owner, editor, viewer) and D2-8 (invitations).
+
+| Task | Description | Acceptance test |
+| --- | --- | --- |
+| M4-T1 | `server/services/permissions.js` table and `requirePermission`; the existing routes are mapped with no behavior change for owner and editor | Table-driven test: route × role → status; Phase 1 owner and editor behavior unchanged |
+| M4-T2 | `viewer` role in REST (read-only routes only) | Matrix test includes viewer: writes get 403, non-members still get 404 |
+| M4-T3 | Viewer allow-list in `Room` (sync step 1, awareness, query-awareness) | Raw-WebSocket test: a viewer's update is ignored, MongoDB is unchanged, the viewer stays connected and its cursor is broadcast |
+| M4-T4 | Role changes on live sockets (close code 4405). With no unsaved edits, the client reconnects as a viewer. **With unsaved edits (Q9), the session is frozen:** provider disconnected (no further collaboration updates), model read-only, local buffer preserved, "Not saved — you are now a viewer" warning, **Copy unsaved text** (with a fallback for when the Clipboard API is unavailable), and an explicit **Discard and continue as viewer**; leave-page warning while frozen. The same component handles 4413. | Integration test: an editor downgraded while typing has later edits refused by the server within 2 s. E2E: the frozen buffer keeps the local text while another user edits (no remote merge); Copy puts the exact local text on the clipboard; the status never shows Saved for it; after Discard the editor shows the server text; nothing from the frozen buffer reaches MongoDB, `search_index` or `activity` |
+| M4-T5 | **Email-bound invitations (Q8):** create with a normalized email (Phase 1 `validateEmail` rule), at most one pending per workspace and email, list, revoke, preview (masked email), accept (hashed single-use token, 7-day expiry, matching **verified** email, atomic accept); `manual` and `system` delivery modes | Tests: invalid, expired, used and revoked tokens get one uniform error; **a mismatched email is rejected and the token is not consumed**; **an unverified matching account is rejected and the token is not consumed**; a case or whitespace variant of the address matches; concurrent double-accept gives one membership; only hashes are stored; preview never shows the full address |
+| M4-T6 | Registration with a valid invitation while public registration is closed; the registration email must equal the invitation email | Tests: no, invalid or **mismatched-email** token → 403 and no account created; a matching token creates the account; it stays unverified (not a member yet) for a `manual` invitation, and is verified and joined for a `system` invitation |
+| M4-T7 | Ownership transfer (owner → existing member) | Test: exactly one owner afterwards; the previous owner becomes editor |
+| M4-T8 | Workspace deletion through the same fence + state lifecycle (workspace state `deleting → trashed`, 30-day purge) | Test: all workspace sockets close; no joins during deletion; restore within 30 days works |
+| M4-T9 | UI: role badges, members dialog role picker, invitation dialog (email, role, delivery mode, notice when operator verification will be needed), view-only editor state | E2E (dev outbox): owner invites an email address, the invitee registers with that address and opens the delivered link, joins with the expected role; a viewer cannot type |
+| M4-T10 | **Email verification (Q8, method A):** `users.emailVerifiedAt` and `emailVerifiedMethod`; `email_verifications` (hashed token, 24 h, single use); request and confirm routes (rate limited); `emailVerified` in `/api/auth/me`; Phase 1 accounts start unverified; confirmation sets `emailVerifiedAt` and inserts an `audit_events` record (`method: 'mail'`, `actor: 'self'`, `verificationId`) in one transaction | Tests: confirmation only works for the signed-in account the token was issued to; expired or used tokens fail; exactly one audit record per verification, with no token or hash in it; an unverified account can still sign in and use existing memberships (Phase 1 behavior unchanged) |
+| M4-T11 | **Mail transport** `server/mail/` (`smtp`, `dev-outbox`, `none`); config validation (**production refuses `dev-outbox`**); invitation send and re-send, **rotating the token when a `manual` invitation is emailed**; system-delivered tokens are never shown or logged | Tests: startup fails for `dev-outbox` in production; the token never appears in API responses or logs for `system` delivery; re-sending a manual invitation revokes the old token |
+| M4-T12 | **Operator attestation (Q8, method B):** `scripts/verify-email.js --email --reason --operator <label>`, which sets the verification fields and inserts an `audit_events` record (`method: 'operator'`, actor = operator label, reason) in one transaction, plus a structured log line; `scripts/audit.js --user <email>` reads the records | Tests: marks only an existing account; refuses without `--reason` or `--operator`; writes exactly one audit record; not reachable over HTTP (route matrix test) |
+| M4-T14 | **Verified identity for new memberships (Q13):** one `grantMembership` check used by direct add, invitation acceptance, ownership transfer and `scripts/add-member.js`; `409 email_unverified` with an explanation; `emailVerified` in the member list; **Unverified** badge and inline refusal reason in the members dialog. The creator's own new workspace is out of scope | Tests: owner adds an unverified account → 409 and no membership; after verification by mail **or** operator, the same add succeeds; invitation acceptance and ownership transfer to an unverified account are refused; `add-member.js` refuses unverified accounts; a code-search test asserts that `memberships.insertOne` appears only in `grantMembership` and workspace creation; E2E: the badge and the refusal text are shown |
+| M4-T15 | **Transition policy (Q13):** migration M-008 reports unverified accounts holding memberships, **without changing any membership**; a "Verify your email to be added to new workspaces" banner for unverified users; README and Phase 2 report sections describing the policy | Fixture test: membership count, contents and roles are identical before and after all migrations; an unverified Phase 1 member can still open and edit their files; the report counts match the fixture |
+| M4-T16 | **Phase 1 test setup update:** `tests/e2e/collab.spec.js` and the integration tests that add members first verify the invited account (through the dev outbox or the harness calling the same service as `verify-email.js`) | All existing assertions unchanged (diff review); the suites pass; a new negative test shows that adding without verification fails |
+| M4-T13 | No-mail UX: when `MAIL_TRANSPORT=none`, verification and invitation screens explain that an administrator must verify the address; acceptance stays blocked until verified | E2E with `none`: the invitee sees the explanation and cannot accept; after `verify-email.js` they can accept |
+
+### M5. Search and navigation (M, about 2 weeks)
+
+Refined D2-6: Yjs stays the source of truth; the search index is separate, derived, and can be rebuilt at any time.
+
+| Task | Description | Acceptance test |
+| --- | --- | --- |
+| M5-T1 | Quick open (Ctrl+P), fuzzy search over the client's tree | Unit benchmark: under 50 ms for 2,000 nodes; keyboard-only E2E |
+| M5-T2 | Command palette (Ctrl+Shift+P) over real commands only | Test enumerates every command and asserts its handler runs |
+| M5-T3 | Move dialog and `PATCH parentId` with a cycle check, 409 on collision, and a refusal to move into a node that is not active | Tests: moving into a descendant is rejected; moving into a folder being deleted is rejected; the tree updates live |
+| M5-T4 | `search_index` collection and an **indexer module** that subscribes to the room's "persisted" event; failures never affect saving | Test: an injected indexer failure leaves "Saved" and persistence unaffected; the index catches up after recovery |
+| M5-T5 | `scripts/rebuild-search-index.js` (whole database or one workspace), reading `doc_updates` read-only; the same code runs as a migration | Test: drop the collection, rebuild, and the results match the live documents; the Yjs log is untouched (byte comparison) |
+| M5-T6 | Search API: literal, case-insensitive, result cap, `maxTimeMS`; paths resolved at query time; only active nodes; member-scoped | Tests: never returns another workspace's or trashed results; text typed by another user is found within 2 s of "Saved" |
+| M5-T7 | Search panel UI (Ctrl+Shift+F) with results that open the file at the line | E2E: search, click a result, the editor shows that line |
+| M5-T8 | Index staleness check: entries store the persisted state vector; a background verifier re-indexes mismatches | Test: a corrupted index entry is detected and repaired |
+
+### M6. Workspace activity history (S, about 1 week)
+
+Approved: D2-9. Structural file and membership events, 90-day retention, never content or keystrokes.
+
+| Task | Description | Acceptance test |
+| --- | --- | --- |
+| M6-T1 | `activity` collection, TTL index (90 days), writer helper with a schema allow-list of fields | Schema test: unknown fields are rejected; no content or awareness fields can be written |
+| M6-T2 | Emit from every mutating service (file create, rename, move, trash, restore, purge; member, role, invitation and ownership events; workspace deletion) | Table test: each mutation writes exactly one entry, with a name and path snapshot |
+| M6-T3 | Activity API with cursor pagination, readable by **all members** (Q11), through a serializer allow-list (actor id and display name, type, target id, name and path, time, masked invitee address) | Tests: owner, editor and viewer each get 200 and a non-member gets 404; a response-schema test fails if any field outside the allow-list appears (no content, keystrokes, cursors, tokens, token hashes, full emails, session or verification data); pagination is stable while new entries are written |
+| M6-T4 | Activity panel UI | E2E: a rename appears in the other user's panel |
+
+### M7. Security hardening and accounts (M, about 1.5–2 weeks)
+
+| Task | Description | Acceptance test |
+| --- | --- | --- |
+| M7-T1 | **Gate:** enforce the CSP only after M1-T7 shows zero unresolved violations across the full E2E in production and dev builds | Documented report: violations = 0, or each one resolved with its reason |
+| M7-T2 | Enforce CSP using the strategy chosen in M1-T7: nonce on routes that already render per request, build-time hashes on static routes (D2-10); no route changes rendering mode | Test: the build output still lists `/`, `/login`, `/register` as static; an injected inline script is blocked; zero violations in the E2E |
+| M7-T3 | `TRUST_PROXY` setting and rate limiting keyed on `req.ip`; per-account login throttle | Tests: with it unset, `X-Forwarded-For` is ignored; with it set, separate buckets per client |
+| M7-T4 | Change password, which revokes the user's other sessions (and their live sockets) | Test: other sessions get 401 and their sockets close with 4401; the current session continues |
+| M7-T5 | Session list and revoke, with `lastSeenAt` and a browser label and no IP addresses (D2-13) | Schema test: no IP field is stored; revoking closes that session's sockets |
+| M7-T6 | `scripts/create-user.js` for operators | Test: creates a user while registration is closed; refuses duplicate emails |
+| M7-T7 | HSTS in production and `npm audit --audit-level=high` in CI | Header test; CI step fails on a seeded vulnerable fixture (dry run) |
+
+## 4. Unresolved technical questions
+
+Tracked in [PHASE_2_DECISIONS.md, "Open questions"](PHASE_2_DECISIONS.md#open-questions). Each one has a resolving task:
+
+| Id | Question | Resolved by |
+| --- | --- | --- |
+| Q1 | Can Next 16 apply a per-request nonce through the custom server without changing rendering modes, and are the static pages' inline scripts the same on every load within a build, so they can be hashed? | M1-T7 |
+| Q2 | Which CSP directives do Monaco 0.58 workers, fonts and styles actually need (`blob:`? `data:`? any `eval`)? | M1-T7 |
+| Q3 | Which entry points reach Monaco's undo, including native `historyUndo` input events, which Monaco does not handle? | M3-T1 |
+| Q4 | Can Monaco's own undo stack be kept empty or bounded with public API, so it doesn't grow in memory? | M3-T1 |
+| Q5 | Is `update.byteLength ≥` the number of UTF-16 code units inserted, for every update the client can send (v1 encoding, merged updates)? | M2-T3 (property test) |
+| Q6 | Does the single-node replica set work on Docker Desktop for Windows with the existing port binding, and what host name should the member use? | M2-T1 |
+| Q7 | Does `MongoMemoryReplSet` fit the CI runner and local disk limits (500 MB free per instance)? | M2-T1 |
+| Q14 | Which SMTP client to use: `nodemailer` (MIT) or a minimal in-house client? (D2-23) | Decide in M4-T11 (default: `nodemailer`) |
+| Q15 | Clipboard copy on non-secure origins (plain HTTP on a LAN), where `navigator.clipboard` is unavailable: is the selected text area fallback enough on all supported browsers? | Spike in M4-T4 |
+| Q16 | Should email normalization go beyond Phase 1's trim and lowercase (Unicode NFC, IDN domains)? Changing it would affect existing accounts | Spike before M4-T5 (default: keep the Phase 1 rule exactly) |
+
+Resolved: Q8 (email-bound), Q9 (offer copy), Q11 (all members), Q12 (no automatic deletion) in revision 3; Q13 (verified email required for direct additions) in revision 4; see [PHASE_2_DECISIONS.md](PHASE_2_DECISIONS.md).
+
+## 5. Migration and rollback summary
+
+The full procedures are in [architecture §9](PHASE_2_ARCHITECTURE.md#9-migration-and-rollback). In short:
+
+- **Always take a backup first** (M2-T14 procedure; migrations refuse to run without a recent backup marker). Migrations run in a fixed order, are idempotent, and are recorded in `schema_migrations`. Each has a documented verification query and a rollback step.
+- **Rolling back to Phase 1 code is supported only after a defined preparation:**
+  - Purge or restore trashed nodes (Phase 1 code ignores `state` and would show trashed files as active).
+  - Convert or remove `viewer` memberships (Phase 1 code would let viewers edit).
+  - Restore the full unique index.
+  
+  Other new collections are ignored by Phase 1 code. Only derived ones (`search_index`, `csp_reports`) may be dropped. `migration_reports` and orphan markers are always kept.
+- **No membership is revoked or changed by any migration** (Q13). M-008 only reports unverified accounts with memberships.
+- **Orphaned history is never deleted** by any migration, rollback or downgrade step (Q12). Rolling back M-006 only removes the markers.
+- **Replica set:** reversible by restarting `mongod` without `--replSet` and removing `replicaSet=rs0` from the URI. The data files are compatible.
+
+## 6. Phase 1 behavior that intentionally changes
+
+| Behavior | Phase 1 | Phase 2 | Milestone |
+| --- | --- | --- | --- |
+| Deleting a file or folder | Permanent | Moves to trash (30 days), restorable | M2 |
+| Very large edits | Accepted without limit | Refused above 1,000,000 characters or 8 MB, with a read-only notice | M2 |
+| Undo/redo | Monaco's local stack | Own edits only (Yjs) | M3 |
+| Membership | owner/editor | + viewer (read-only); owner-only member management unchanged | M4 |
+| Registration when closed | Always refused | Allowed with a valid invitation **for the same email** | M4 |
+| Invitations | None (add an existing account by email) | Email-bound links; accepting requires a verified matching email | M4 |
+| Owner adds an existing account directly | Any account | **Only verified accounts** (`409 email_unverified` otherwise); same for ownership transfer (Q13) | M4 |
+| Email verification | Not tracked | Tracked and audited; Phase 1 accounts start unverified, shown as **Unverified**; signing in and **existing memberships are preserved** (never revoked) | M4 |
+| Editor downgraded with unsaved edits | n/a | Frozen buffer with a warning and Copy (Q9) | M4 |
+| MongoDB | Standalone | Single-node replica set | M2 |
+| Response headers | No CSP | CSP report-only (M1), then enforced after validation (M7) | M1/M7 |
+
+Everything else (API shapes, room URLs, close codes 4401/4403/4404, the save indicator, the layout) stays the same. New protocol elements are additive.
+
+## 7. Risks and mitigation
+
+| Risk | Likelihood | Impact | Mitigation |
+| --- | --- | --- | --- |
+| An undo entry point bypasses the UndoManager | Medium | High | M3-T1 inventory plus an E2E per entry point; property test M3-T3 |
+| A join sneaks in during deletion | Low | High | Fence re-checked at 3 points (M2-T7), state check in authorization, write stop in the room (M2-T8), recovery sweep (M2-T12) |
+| Replica set friction on Windows | Medium | Medium | M2-T1 spike before any code depends on it |
+| CSP breaks Monaco or Next.js | Medium | Medium | Report-only first, enforcement gate M7-T1, no change in rendering mode |
+| Search index diverges from Yjs | Low | Low | The index is derived only; verifier (M5-T8) and rebuild script (M5-T5) |
+| Viewer enforcement misses a path | Low | High | Allow-list (fails safe), raw-frame tests |
+| Migration damages data | Low | High | Backup first, fixture tests, idempotent steps, verification queries |
+| No mail transport, so invitees can't verify | Medium | Medium | Audited operator verification (M4-T12), a clear no-mail UX (M4-T13); never weaken the binding |
+| A system-delivered token leaks through the owner UI or logs | Low | High | Never returned or logged; token rotation on re-send; tests in M4-T11 |
+| Scope creep | High | Medium | Deferred list is closed for Phase 2 |
+| Vitest startup failure hides failures in CI | Low | High | CI treats 0 executed tests as failure |
+
+## 8. Test strategy
+
+- **Unit:** permission table, size checks (including the Q5 property test), fuzzy match, logger redaction, the UndoManager property test, state transitions.
+- **Integration (real `mongod`, replica set from M2):** route × role matrix, raw-WebSocket viewer and oversize tests, deletion races with deterministic hooks (the test harness can pause between lifecycle steps), migrations on a Phase 1 fixture run twice, recovery after simulated crashes, rebuilding the search index from scratch.
+- **E2E (Playwright):** each user-visible flow, each undo entry point, CSP violation capture on every spec (report-only from M1, must be zero before M7).
+- **CI gates:** lint, Vitest with a non-zero executed count, build, production E2E, and `npm audit` (M7). The dev-mode E2E runs nightly or on demand.
+- **Manual (documented):** real mobile devices, a screen-reader pass, the Docker Desktop replica set on Windows, and a capacity check with `scripts/load-smoke.js`.
+- **Rule:** no existing assertion is weakened, and no timeout is raised to hide a failure.
+
+## 9. Deferred (closed for Phase 2)
+
+| Item | Reason |
+| --- | --- |
+| Terminal, code execution, debugger, Git, extensions, AI, billing, voice/video | Outside the product principles and `AGENT.md` |
+| Multi-instance scaling | D2-12 (approved deferral) |
+| ZIP export | D2-11 (approved deferral) |
+| Document version history | Needs checkpoints and a restore that does not replace the document; Phase 3 candidate |
+| Email invitations, SSO | No free, self-contained option needed now |
+| Drag-and-drop moves, uploads | The "Move to…" dialog covers moving |
+| Cross-file TypeScript diagnostics, cursor polish beyond fixes | No verified defect or collaboration need |

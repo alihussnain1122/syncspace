@@ -16,3 +16,6 @@ mongod*.exe.md5
 mongodb-*.zip
 *.zip.downloading
 *.tmp
+
+# Local reproduction of the CI Vitest report check (scripts/ci/check-vitest-report.js)
+vitest-report.json

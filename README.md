@@ -124,7 +124,18 @@ TEST_MONGODB_URI=mongodb://127.0.0.1:27017 npm test          # each run uses fre
 E2E_MONGODB_URI=mongodb://127.0.0.1:27017 E2E_CHANNEL=chrome npm run test:e2e   # E2E_CHANNEL=chrome uses installed Chrome
 ```
 
-**Current verification status:** lint, production build and all 104 Vitest tests (65 unit/frontend + 39 integration against a real `mongod` via mongodb-memory-server) pass, and both Playwright specs (two-browser collaboration, responsive layout at 1440/1024/768/390 px) pass against the production build and the dev server (3 of 3 consecutive runs each). The Docker startup path (`npm run db:up`) has not been verified; only `docker compose config` was checked. Details and remaining limitations: [docs/PHASE_1_REPORT.md](docs/PHASE_1_REPORT.md).
+**Current verification status:** lint, production build and all 115 Vitest tests (76 unit/frontend + 39 integration against a real `mongod` via mongodb-memory-server) pass locally, and both Playwright specs (two-browser collaboration, responsive layout at 1440/1024/768/390 px) pass against the production build. Phase 1 results (including 3 of 3 dev-server E2E runs) are in [docs/PHASE_1_REPORT.md](docs/PHASE_1_REPORT.md). The Docker startup path (`npm run db:up`) has not been verified; only `docker compose config` was checked.
+
+### Continuous integration
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push to `main` and every pull request: lint, all Vitest suites, the production build, and the Playwright E2E against the production build (Chromium on Ubuntu). The dev-server E2E runs nightly and on demand (*Run workflow* in the Actions tab). No secrets are needed.
+
+After Vitest, `node scripts/ci/check-vitest-report.js <report.json>` reads Vitest's JSON report and fails the build if no tests were executed, any test or test file failed, or any test was skipped. That catches runs that exit successfully without testing anything. Reproduce it locally with:
+
+```bash
+npx vitest run --reporter=default --reporter=json --outputFile.json=vitest-report.json
+node scripts/ci/check-vitest-report.js vitest-report.json
+```
 
 | Suite | Location | Covers |
 | --- | --- | --- |
