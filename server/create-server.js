@@ -41,7 +41,8 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
       // Next.js dev server uses a websocket for hot reloading.
       nextUpgradeHandler(req, socket, head);
     } else {
-      socket.destroy();
+      // Reject cleanly rather than dropping the connection.
+      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
     }
   });
 

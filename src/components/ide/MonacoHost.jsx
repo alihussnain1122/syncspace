@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { MonacoBinding } from 'y-monaco';
+import { anchorLocalCursor } from '../../lib/monaco/anchorCursor';
 import { configureMonaco, monaco } from '../../lib/monaco/setup';
 import { languageForFile } from '../../shared/languages.js';
 
@@ -105,12 +106,22 @@ export default function MonacoHost({ openFiles, activeFile, session, readOnly, o
       modelsRef.current.set(activeId, model);
     }
     editor.setModel(model);
+    // The shared document always uses LF. Load its content and pin the model's
+    // EOL *before* binding: model.setValue() resets the EOL to the platform
+    // default (CRLF on Windows), and an EOL change made after binding would be
+    // reported as a whole-document replace. A CRLF model would put "\r\n" into
+    // the Y.Text and shift every offset for LF collaborators.
+    const initial = session.ytext.toString();
+    if (model.getValue() !== initial) model.setValue(initial);
+    model.setEOL(monaco.editor.EndOfLineSequence.LF);
     const binding = new MonacoBinding(session.ytext, model, new Set([editor]), session.awareness);
+    const unanchor = anchorLocalCursor(editor, model, session.ytext);
     const viewState = viewStates.get(activeId);
     if (viewState) editor.restoreViewState(viewState);
     editor.focus();
     return () => {
       if (editor.getModel() === model) viewStates.set(activeId, editor.saveViewState());
+      unanchor();
       binding.destroy();
       // Our cursor leaves this file: stop showing it to collaborators.
       if (!session.destroyed) session.awareness.setLocalStateField('selection', null);

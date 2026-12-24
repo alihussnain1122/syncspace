@@ -195,9 +195,12 @@ export class FileSession extends RoomSession {
   }
 
   scheduleCheck() {
-    if (this.checkTimer) return;
-    // Mark dirty immediately; confirm against the server snapshot shortly after.
+    // Mark dirty immediately on every change, even while a check is already
+    // pending (e.g. one scheduled by the initial sync): otherwise an edit made
+    // inside that window would keep showing "Saved" until the timer fires.
     if (!this.state.unsaved) this.update({ unsaved: true });
+    if (this.checkTimer) return;
+    // Confirm against the server snapshot shortly after.
     this.checkTimer = setTimeout(() => {
       this.checkTimer = null;
       this.checkSaved();

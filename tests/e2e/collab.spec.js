@@ -16,7 +16,7 @@ async function register(page, u) {
   await page.getByLabel('Email').fill(u.email);
   await page.getByLabel('Password').fill(u.password);
   await page.getByRole('button', { name: 'Create account' }).click();
-  await expect(page.getByRole('heading', { name: 'Workspaces' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Workspaces', exact: true })).toBeVisible();
 }
 
 function editorText(page) {
