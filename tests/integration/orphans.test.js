@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -182,6 +182,7 @@ describe('backup marker gate (M2-T14)', () => {
       expect(marker).toMatchObject({ path: path.resolve(fresh), sizeBytes: 4 });
     } finally {
       await db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

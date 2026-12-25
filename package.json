@@ -14,6 +14,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "test:backup": "vitest run --config vitest.backup.config.js",
     "test:fetch-mongod": "node scripts/fetch-mongod.js",
     "db:up": "docker compose up -d mongo",
     "db:down": "docker compose down",

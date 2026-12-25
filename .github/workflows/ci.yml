@@ -2,8 +2,9 @@
 #
 # verify:  every push to main and every pull request — lint, all Vitest suites
 #          (with a guard that fails if no tests were executed, any test or file
-#          failed, or tests were skipped), production build, and the Playwright
-#          E2E against the production build.
+#          failed, or tests were skipped), the backup/restore acceptance suite
+#          (pinned, checksum-verified MongoDB Database Tools), production
+#          build, and the Playwright E2E against the production build.
 # e2e-dev: nightly and on demand — the same Playwright specs against the dev
 #          server (slower; Turbopack compiles routes on first request).
 #
@@ -73,6 +74,37 @@ jobs:
       - name: Verify tests were actually executed
         if: success() || failure()
         run: node scripts/ci/check-vitest-report.js "$RUNNER_TEMP/vitest-report.json"
+
+      # M2-T14: backup/restore acceptance. The Database Tools are pinned and
+      # checked against the SHA-256 MongoDB publishes in
+      # https://downloads.mongodb.org/tools/db/full.json. The test runs against
+      # its own in-memory replica set (no credentials) and removes its dumps.
+      - name: Install MongoDB Database Tools (pinned, checksum-verified)
+        env:
+          TOOLS_NAME: mongodb-database-tools-ubuntu2404-x86_64-100.13.0
+          TOOLS_SHA256: 49f00ac68f25451c3e936b06011df38009f8418dafb5aa425c2810e59fd02029
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/mongodb-tools"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/tools.tgz" "https://fastdl.mongodb.org/tools/db/${TOOLS_NAME}.tgz"
+          echo "${TOOLS_SHA256}  $dir/tools.tgz" | sha256sum --check --strict
+          tar -xzf "$dir/tools.tgz" -C "$dir"
+          rm "$dir/tools.tgz"
+          echo "MONGODUMP_PATH=$dir/$TOOLS_NAME/bin/mongodump" >> "$GITHUB_ENV"
+          echo "MONGORESTORE_PATH=$dir/$TOOLS_NAME/bin/mongorestore" >> "$GITHUB_ENV"
+          "$dir/$TOOLS_NAME/bin/mongodump" --version | head -1
+
+      - name: Backup and restore acceptance (Vitest)
+        run: npx vitest run --config vitest.backup.config.js --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-backup-report.json"
+
+      - name: Verify backup tests were actually executed
+        if: success() || failure()
+        run: node scripts/ci/check-vitest-report.js "$RUNNER_TEMP/vitest-backup-report.json"
+
+      - name: Remove MongoDB Database Tools
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/mongodb-tools"
 
       - name: Production build
         run: npm run build

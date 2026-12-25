@@ -152,7 +152,16 @@ npm run db:backup                      # mongodump --archive=backups/syncspace-<
 mongorestore --uri "$MONGODB_URI" --drop --archive=backups/syncspace-<time>.gz --gzip
 ```
 
-The connection string is passed to the tools in a temporary file readable only by you, never on the command line. Dumps contain user data: `backups/` is git-ignored; store them like the database itself.
+The connection string is passed to the tools in a temporary file readable only by you, never on the command line. `npm run db:backup` first checks that MongoDB answers within 5 s (mongodump itself can hang for minutes on an unreachable server) and removes a partial archive if the dump fails. Dumps contain user data: `backups/` is git-ignored; store them like the database itself.
+
+To check a dump without touching the live database, restore it under another database name and compare:
+
+```bash
+mongorestore --uri "mongodb://127.0.0.1:27017/?replicaSet=rs0" --archive=backups/syncspace-<time>.gz --gzip \
+  --nsFrom='syncspace.*' --nsTo='syncspace_verify.*'
+```
+
+`npm run test:backup` runs the automated acceptance check (backup with `scripts/backup.js`, restore into a fresh database, compare every collection, index and file text, failure cases). It does not search `PATH`: set `MONGODUMP_PATH` / `MONGORESTORE_PATH`, or extract the [Database Tools](https://www.mongodb.com/try/download/database-tools) under `node_modules/.cache/mongodb-tools/<version>/bin`. CI runs it on every push with a pinned, checksum-verified copy.
 
 ### Orphaned history
 

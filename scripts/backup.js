@@ -7,7 +7,7 @@
 import { loadConfig } from '../server/config.js';
 import { connectDatabase } from '../server/db.js';
 import { recordBackup } from '../server/lib/backups.js';
-import { createDump } from '../server/lib/backup-runner.js';
+import { assertReachable, createDump } from '../server/lib/backup-runner.js';
 import { createLogger } from '../server/lib/logger.js';
 
 const dirIndex = process.argv.indexOf('--dir');
@@ -18,6 +18,7 @@ try {
   logger = createLogger({ level: config.logLevel });
   const dir = dirIndex > 0 ? process.argv[dirIndex + 1] : config.backupDir;
   if (!dir) throw new Error('--dir needs a directory');
+  await assertReachable(config.mongoUri);
   const dump = await createDump({ uri: config.mongoUri, dir });
   db = await connectDatabase(config.mongoUri, { logger });
   const marker = await recordBackup(db, { path: dump.path, sizeBytes: dump.sizeBytes, tool: 'mongodump' });
