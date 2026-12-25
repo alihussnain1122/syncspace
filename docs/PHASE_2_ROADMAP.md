@@ -1,6 +1,6 @@
 # SyncSpace Phase 2 roadmap
 
-Status: **revision 4. All decisions final (including Q8, Q9, Q11, Q12, Q13). Implementation started: only M1-T1 (see "Implementation status" below).** Companion documents: [PHASE_2_ARCHITECTURE.md](PHASE_2_ARCHITECTURE.md) (design, migration and rollback) and [PHASE_2_DECISIONS.md](PHASE_2_DECISIONS.md) (decision record and open questions).
+Status: **revision 4. All decisions final (including Q8, Q9, Q11, Q12, Q13). Implementation: M1-T1 done and verified on GitHub; all other tasks not started (see "Implementation status" below).** Companion documents: [PHASE_2_ARCHITECTURE.md](PHASE_2_ARCHITECTURE.md) (design, migration and rollback) and [PHASE_2_DECISIONS.md](PHASE_2_DECISIONS.md) (decision record and open questions).
 
 Baseline: Phase 1 at commit `e0a9f23`. It passes 104 Vitest tests and 2 Playwright specs (production and dev). See [PHASE_1_REPORT.md](PHASE_1_REPORT.md).
 
@@ -92,7 +92,7 @@ M7 Security & accounts (needs M1 CSP report data, M4 permissions)
 
 | Task | Status | Notes |
 | --- | --- | --- |
-| M1-T1 | **Implemented locally; GitHub verification pending** (not committed or pushed) | See "M1-T1 implementation notes" below |
+| M1-T1 | **Done — verified on GitHub** (commit `7f0bd3e`) | See "M1-T1 implementation notes" below; limitations listed there |
 | All other tasks | Not started | — |
 
 ### M1. Engineering baseline (S, about 1 week)
@@ -151,23 +151,24 @@ No application code or existing test changed.
 - production E2E: 2/2 passed (locally with installed Chrome; CI uses bundled Chromium);
 - workflow YAML parsed; structure and SHA pinning checked by script.
 
-**Not yet verified (needs a push, which needs your approval):**
-- the workflow actually running on GitHub;
-- the acceptance case "a pull request with a deliberately failing test fails CI";
-- cache behavior;
-- Linux-specific issues: Chromium system dependencies, the Linux `mongod` download for MongoDB 8.3.16 on `ubuntu-latest`;
-- **Q10** (whether the Vitest startup failure appears on Linux) stays open until CI has run several times.
+**Verified on GitHub** (commit `7f0bd3e`, `ubuntu-latest`):
+- Push-triggered run, success: https://github.com/alihussnain1122/syncspace/actions/runs/51671390507. `verify` passed: lint, Vitest 115/115 across 12 files, guard passed, build, production E2E 2/2. `e2e-dev` was skipped, as designed for a push.
+- Manual run (`gh workflow run ci.yml --ref main`), success: https://github.com/alihussnain1122/syncspace/actions/runs/51770992159. `verify` had the same results as the push run, and `e2e-dev` passed: dev-server E2E 2/2.
+- Deliberate failing-test check, failure as expected: https://github.com/alihussnain1122/syncspace/actions/runs/51771386502. Temporary draft PR #1 added a single test asserting `1 + 1` is 3. `verify` failed at the Vitest step (`AssertionError: expected 2 to be 3`) and at the guard step ("13 file(s), 116 test(s): 115 passed, 1 failed"); build and E2E were skipped. PR #1 was closed **without merging**, and the temporary branch `ci-check/deliberate-failure` was deleted on GitHub and locally. `main` was unchanged at `7f0bd3e`.
+- Both M1-T1 acceptance criteria are met. A pull request with a failing test fails CI. A run executing 0 tests fails the guard: verified locally, where Vitest itself exits 0 with `--passWithNoTests`. That case was not reproduced on GitHub.
+- Caches work. The first run saved the npm, `mongod` and Playwright caches, and the manual run restored all three from the primary key.
+- Linux Chromium system dependencies and the Linux `mongod` download (MongoDB 8.3.16) work on `ubuntu-latest`.
+
+**Remaining limitations:**
+- **Branch protection is not enabled on `main`**, so a failing `verify` is reported but cannot block a merge. Making `verify` a required check is a repository setting, outside this task.
+- **Q10 has only limited Linux evidence.** 3 CI runs (2 passing suites and 1 deliberate failure) showed no sign of the Vitest startup failure. That is too small a sample to close Q10, so it stays open.
+- **The intermittent `ide-shell` test is still unresolved** (see below). It did not fail in CI.
 
 **Flakiness observed locally during M1-T1 (recorded, not fixed; outside M1-T1's scope):**
 - The Vitest startup failure ("Cannot read properties of undefined (reading 'config')", reported as "no tests") appeared in 3 consecutive single-file runs right after editing `scripts/ci/check-vitest-report.js`, then cleared without any change. Controlled runs with `fsModuleCache` on and off, after edits to the test file and to the module it imports, all passed. That hypothesis is unconfirmed and the root cause is unknown. The guard turns this failure into a red CI run instead of a false pass.
 - `tests/frontend/ide-shell.test.jsx` › "reflects honest connection states and unlocks editing after sync" failed once in a full-suite run (`expected 'connecting' to be 'syncing'`, line 125). It passed in 8 of 8 isolated runs and in 2 of 2 later full-suite runs. The test asserts synchronously right after `act()`, and under load the indicator can still show the earlier state. The likely cause is test timing (unconfirmed). If it recurs in CI, fix it in a separate task. Do not weaken the assertion or add a retry.
 
 `actionlint` was not run (not installed; downloading it was out of scope).
-
-**Proposed GitHub verification after approval:**
-1. Push the branch and confirm `verify` passes.
-2. Open a draft pull request with a deliberately failing test, confirm `verify` fails at the Vitest and guard steps, then close the pull request without merging.
-3. Trigger `e2e-dev` once manually.
 
 ### M2. Data safety and deletion lifecycle (L, about 2.5–3 weeks)
 
