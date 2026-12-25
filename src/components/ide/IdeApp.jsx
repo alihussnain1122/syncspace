@@ -3,13 +3,18 @@
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { api, ApiError, loginUrl } from '../../lib/api';
-import { FileSession, WorkspaceSession } from '../../lib/collab/FileSession';
-import { remoteCursorCss, uniqueUsers, useAwarenessPeers, useRoomState, useRoomStatus } from '../../lib/collab/hooks';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ApiError, loginUrl } from '../../lib/api';
+import { uniqueUsers, useAwarenessPeers, useRoomState, useRoomStatus } from '../../lib/collab/hooks';
+import { useFileSessions } from '../../lib/ide/useFileSessions';
+import { useIdeShortcuts } from '../../lib/ide/useIdeShortcuts';
+import { useTabs } from '../../lib/ide/useTabs';
+import { useWorkspaceChannel, useWorkspacePresence } from '../../lib/ide/useWorkspaceChannel';
+import { countDescendants, useWorkspaceData } from '../../lib/ide/useWorkspaceData';
 import { useMediaQuery } from '../../lib/useMediaQuery';
 import { useSession } from '../../lib/useSession';
 import { Button, Dialog, FullPageLoading, FullPageMessage, Logo, Spinner } from '../ui/primitives';
+import { EditorOverlay, RemoteCursorStyles } from './EditorOverlay';
 import EditorTabs from './EditorTabs';
 import ExplorerDrawer from './ExplorerDrawer';
 import FileExplorer, { pathOf } from './FileExplorer';
@@ -38,59 +43,11 @@ const SHORTCUTS = [
   ['Ctrl/⌘ + Z / Shift + Z', 'Undo / redo your own edits'],
 ];
 
-function tabsKey(workspaceId) {
-  return `syncspace:tabs:${workspaceId}`;
-}
-
-function RemoteCursorStyles({ peers }) {
-  const css = useMemo(() => remoteCursorCss(peers), [peers]);
-  return <style data-testid="remote-cursor-styles">{css}</style>;
-}
-
-function EditorOverlay({ session, onCloseTab }) {
-  const state = useRoomState(session);
-  if (!state) return null;
-  if (state.fatal) {
-    const signedOut = state.fatal.code === 'session_expired';
-    return (
-      <div className="absolute inset-0 z-20 flex items-center justify-center bg-bg/85 backdrop-blur-[1px]">
-        <div role="alert" className="max-w-sm rounded-lg border border-border bg-surface p-5 text-center shadow-xl">
-          <p className="font-medium">{state.fatal.label}</p>
-          <p className="mt-1.5 text-sm text-muted">{state.fatal.message}</p>
-          <div className="mt-4 flex justify-center gap-2">
-            {signedOut ? (
-              <Button variant="primary" onClick={() => window.location.assign(loginUrl(window.location.pathname))}>
-                Sign in again
-              </Button>
-            ) : null}
-            <Button onClick={onCloseTab}>Close tab</Button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-  if (!state.everSynced) {
-    return (
-      <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#16171b]" role="status" aria-live="polite">
-        <div className="flex items-center gap-2 text-sm text-muted">
-          <Spinner />
-          {state.serviceIssue ? `${state.serviceIssue} Retrying…` : state.connected ? 'Loading document…' : 'Connecting…'}
-        </div>
-      </div>
-    );
-  }
-  return null;
-}
-
 export default function IdeApp({ workspaceId }) {
   const router = useRouter();
   const session = useSession();
   const user = session.user;
 
-  const [workspace, setWorkspace] = useState({ status: 'loading', data: null, error: null });
-  const [tree, setTree] = useState({ status: 'loading', nodes: [], error: null });
-  const [tabs, setTabs] = useState([]);
-  const [activeId, setActiveId] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   // Below 768px the Explorer is a drawer over the editor instead of a column.
   const wide = useMediaQuery('(min-width: 768px)');
@@ -101,10 +58,6 @@ export default function IdeApp({ workspaceId }) {
   const [deleteState, setDeleteState] = useState({ busy: false, error: null });
   const [cursor, setCursor] = useState(null);
   const [toast, setToast] = useState(null);
-  const [wsSession, setWsSession] = useState(null);
-  const sessionsRef = useRef(new Map());
-  const [, bump] = useReducer((x) => x + 1, 0);
-  const restoredRef = useRef(false);
 
   const handleAuthError = useCallback(
     (err) => {
@@ -116,191 +69,25 @@ export default function IdeApp({ workspaceId }) {
     },
     [router, workspaceId],
   );
+  const onRefreshError = useCallback((text) => setToast({ kind: 'error', text }), []);
 
-  // --- workspace + file tree ---------------------------------------------
-  const loadWorkspace = useCallback(async () => {
-    setWorkspace((w) => ({ ...w, status: 'loading', error: null }));
-    try {
-      const { workspace: data } = await api(`/api/workspaces/${workspaceId}`);
-      setWorkspace({ status: 'ready', data, error: null });
-    } catch (err) {
-      if (handleAuthError(err)) return;
-      setWorkspace({ status: err.status === 404 ? 'notfound' : 'error', data: null, error: err.message });
-    }
-  }, [workspaceId, handleAuthError]);
-
-  const loadTree = useCallback(
-    async ({ quiet } = {}) => {
-      if (!quiet) setTree((t) => ({ ...t, status: t.nodes.length ? t.status : 'loading', error: null }));
-      try {
-        const { nodes } = await api(`/api/workspaces/${workspaceId}/files`);
-        setTree({ status: 'ready', nodes, error: null });
-      } catch (err) {
-        if (handleAuthError(err)) return;
-        setTree((t) => ({ ...t, status: t.nodes.length ? 'ready' : 'error', error: err.message }));
-        if (quiet) setToast({ kind: 'error', text: `Could not refresh files: ${err.message}` });
-      }
-    },
-    [workspaceId, handleAuthError],
-  );
-
-  useEffect(() => {
-    if (session.status !== 'ready') return;
-
-    loadWorkspace();
-    loadTree();
-  }, [session.status, loadWorkspace, loadTree]);
-
-  // --- workspace presence channel ------------------------------------------
-  const loadTreeRef = useRef(loadTree);
-  useEffect(() => {
-    loadTreeRef.current = loadTree;
+  // --- workspace + file tree, tabs, sessions, presence (src/lib/ide) ----------
+  const { workspace, setWorkspace, tree, nodesById, loadWorkspace, loadTree, createNode, renameNode, deleteNode } = useWorkspaceData({
+    workspaceId,
+    ready: session.status === 'ready',
+    handleAuthError,
+    onRefreshError,
   });
-  useEffect(() => {
-    if (!user || workspace.status !== 'ready') return undefined;
-    const s = new WorkspaceSession({ workspaceId, user, onTreeChanged: () => loadTreeRef.current({ quiet: true }) });
+  const { tabs, activeId, setActiveId, openFile, closeTab, removeTabs } = useTabs({ workspaceId, tree, nodesById });
+  const onAccessDenied = useCallback((message) => setWorkspace({ status: 'notfound', data: null, error: message }), [setWorkspace]);
+  const { wsSession } = useWorkspaceChannel({ workspaceId, user, workspaceReady: workspace.status === 'ready', activeId, loadTree, onAccessDenied });
+  const { getSession, activeSession } = useFileSessions({ tabs, user, activeId });
 
-    setWsSession(s);
-    return () => {
-      s.destroy();
-      setWsSession(null);
-    };
-  }, [user, workspace.status, workspaceId]);
-  useEffect(() => {
-    wsSession?.setActiveFile(activeId);
-  }, [wsSession, activeId]);
-  // When the workspace channel reconnects, refresh the tree in case we missed changes.
-  const wsState = useRoomState(wsSession);
-  const wsSynced = wsState?.synced;
-  useEffect(() => {
-    if (wsSynced) loadTreeRef.current({ quiet: true });
-  }, [wsSynced]);
-
-  // --- tabs ----------------------------------------------------------------
-  const nodesById = useMemo(() => new Map(tree.nodes.map((n) => [n.id, n])), [tree.nodes]);
-
-  // Restore open tabs from the previous visit once the tree is known.
-  useEffect(() => {
-    if (restoredRef.current || tree.status !== 'ready') return;
-    restoredRef.current = true;
-    try {
-      const saved = JSON.parse(localStorage.getItem(tabsKey(workspaceId)) || 'null');
-      if (saved && Array.isArray(saved.tabs)) {
-        const valid = saved.tabs.filter((id) => nodesById.get(id)?.type === 'file').slice(0, 20);
-
-        setTabs(valid);
-        setActiveId(valid.includes(saved.active) ? saved.active : valid[0] || null);
-        return;
-      }
-    } catch {
-      /* ignore corrupt storage */
-    }
-    const readme = tree.nodes.find((n) => n.type === 'file' && !n.parentId && n.name.toLowerCase() === 'readme.md');
-    if (readme) {
-      setTabs([readme.id]);
-      setActiveId(readme.id);
-    }
-  }, [tree.status, tree.nodes, nodesById, workspaceId]);
-
-  useEffect(() => {
-    if (!restoredRef.current) return;
-    try {
-      localStorage.setItem(tabsKey(workspaceId), JSON.stringify({ tabs, active: activeId }));
-    } catch {
-      /* storage full or disabled */
-    }
-  }, [tabs, activeId, workspaceId]);
-
-  // One FileSession (Y.Doc + provider) per open tab.
-  useEffect(() => {
-    if (!user) return;
-    const map = sessionsRef.current;
-    let changed = false;
-    for (const id of tabs) {
-      if (!map.has(id)) {
-        map.set(id, new FileSession({ fileId: id, user }));
-        changed = true;
-      }
-    }
-    for (const [id, s] of map) {
-      if (!tabs.includes(id)) {
-        s.destroy();
-        map.delete(id);
-        changed = true;
-      }
-    }
-    if (changed) bump();
-  }, [tabs, user]);
-  useEffect(() => {
-    const map = sessionsRef.current;
-    return () => {
-      for (const s of map.values()) s.destroy();
-      map.clear();
-    };
-  }, []);
-
-  const getSession = useCallback((id) => sessionsRef.current.get(id) || null, []);
-  const activeSession = activeId ? getSession(activeId) : null;
-
-  const openFile = useCallback((node) => {
-    if (node.type !== 'file') return;
-    setTabs((t) => (t.includes(node.id) ? t : [...t, node.id]));
-    setActiveId(node.id);
-  }, []);
-
-  const closeTab = useCallback(
-    (id) => {
-      setTabs((t) => {
-        const idx = t.indexOf(id);
-        if (idx < 0) return t;
-        const next = t.filter((x) => x !== id);
-        if (id === activeId) setActiveId(next[idx] || next[idx - 1] || null);
-        return next;
-      });
-    },
-    [activeId],
-  );
-
-  // --- file operations ----------------------------------------------------
-  const createNode = useCallback(
-    async ({ name, type, parentId }) => {
-      try {
-        const { node } = await api(`/api/workspaces/${workspaceId}/files`, { method: 'POST', body: { name, type, parentId } });
-        setTree((t) => ({ ...t, nodes: [...t.nodes.filter((n) => n.id !== node.id), node] }));
-        return node;
-      } catch (err) {
-        if (handleAuthError(err)) return null;
-        throw err;
-      }
-    },
-    [workspaceId, handleAuthError],
-  );
-
-  const renameNode = useCallback(
-    async (node, name) => {
-      try {
-        const { node: updated } = await api(`/api/files/${node.id}`, { method: 'PATCH', body: { name } });
-        setTree((t) => ({ ...t, nodes: t.nodes.map((n) => (n.id === updated.id ? updated : n)) }));
-      } catch (err) {
-        if (handleAuthError(err)) return;
-        throw err;
-      }
-    },
-    [handleAuthError],
-  );
-
+  // --- file deletion ----------------------------------------------------------
   async function confirmDelete() {
-    const node = pendingDelete;
     setDeleteState({ busy: true, error: null });
     try {
-      const { deleted } = await api(`/api/files/${node.id}`, { method: 'DELETE' });
-      const gone = new Set(deleted);
-      setTree((t) => ({ ...t, nodes: t.nodes.filter((n) => !gone.has(n.id)) }));
-      setTabs((t) => {
-        const next = t.filter((id) => !gone.has(id));
-        if (gone.has(activeId)) setActiveId(next[next.length - 1] || null);
-        return next;
-      });
+      removeTabs(await deleteNode(pendingDelete));
       setPendingDelete(null);
       setDeleteState({ busy: false, error: null });
     } catch (err) {
@@ -308,38 +95,10 @@ export default function IdeApp({ workspaceId }) {
       setDeleteState({ busy: false, error: err.message });
     }
   }
+  const deleteDescendantCount = useMemo(() => countDescendants(pendingDelete, tree.nodes), [pendingDelete, tree.nodes]);
 
-  const deleteDescendantCount = useMemo(() => {
-    if (!pendingDelete || pendingDelete.type !== 'folder') return 0;
-    let count = 0;
-    const stack = [pendingDelete.id];
-    while (stack.length) {
-      const id = stack.pop();
-      for (const n of tree.nodes) {
-        if (n.parentId === id) {
-          count += 1;
-          stack.push(n.id);
-        }
-      }
-    }
-    return count;
-  }, [pendingDelete, tree.nodes]);
-
-  // --- presence -------------------------------------------------------------
-  const workspacePeers = useAwarenessPeers(wsSession?.awareness);
-  const onlineUsers = useMemo(() => uniqueUsers(workspacePeers), [workspacePeers]);
-  const onlineUserIds = useMemo(() => new Set(onlineUsers.map((u) => u.id)), [onlineUsers]);
-  const presenceByFile = useMemo(() => {
-    const map = new Map();
-    for (const u of onlineUsers) {
-      if (u.isLocal) continue;
-      for (const fid of u.fileIds) {
-        if (!map.has(fid)) map.set(fid, []);
-        map.get(fid).push(u);
-      }
-    }
-    return map;
-  }, [onlineUsers]);
+  // --- presence and status ----------------------------------------------------
+  const { onlineUsers, onlineUserIds, presenceByFile } = useWorkspacePresence(wsSession);
   const filePeers = useAwarenessPeers(activeSession?.awareness);
   const fileUsers = useMemo(() => uniqueUsers(filePeers), [filePeers]);
 
@@ -352,14 +111,6 @@ export default function IdeApp({ workspaceId }) {
     : wsStatus.kind === 'saved'
       ? { ...wsStatus, label: 'Connected', detail: 'Connected to the workspace.' }
       : wsStatus;
-
-  // Workspace access revoked or session ended on the presence channel.
-  useEffect(() => {
-    if (wsState?.fatal?.code === 'access_denied') {
-
-      setWorkspace({ status: 'notfound', data: null, error: wsState.fatal.message });
-    }
-  }, [wsState?.fatal]);
 
   // --- keyboard -------------------------------------------------------------
   const commands = useMemo(
@@ -376,30 +127,7 @@ export default function IdeApp({ workspaceId }) {
     }),
     [activeId, closeTab, activeSession],
   );
-
-  useEffect(() => {
-    function onKey(e) {
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        commands.toggleSidebar();
-      } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        commands.save();
-      } else if (e.altKey && !mod && e.code === 'KeyW') {
-        e.preventDefault();
-        commands.closeTab();
-      } else if (e.altKey && !mod && /^Digit[1-9]$/.test(e.code)) {
-        const id = tabs[Number(e.code.slice(5)) - 1];
-        if (id) {
-          e.preventDefault();
-          setActiveId(id);
-        }
-      }
-    }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [commands, tabs]);
+  useIdeShortcuts({ commands, tabs, setActiveId });
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -409,6 +137,8 @@ export default function IdeApp({ workspaceId }) {
 
   // Narrow screens start (and, after resizing down, continue) with the drawer closed.
   useEffect(() => {
+    // Phase 1 behaviour moved unchanged in M1-T8; the React Compiler lint rules skipped it inside the old 593-line IdeApp.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!wide) setSidebarOpen(false);
   }, [wide]);
 

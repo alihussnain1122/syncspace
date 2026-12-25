@@ -1,0 +1,33 @@
+'use client';
+
+import { useEffect } from 'react';
+
+/**
+ * Global IDE shortcuts: Ctrl/Cmd+B toggles the Explorer, Ctrl/Cmd+S explains
+ * autosave, Alt+W closes the active tab and Alt+1..9 switches tabs.
+ */
+export function useIdeShortcuts({ commands, tabs, setActiveId }) {
+  useEffect(() => {
+    function onKey(e) {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        commands.toggleSidebar();
+      } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        commands.save();
+      } else if (e.altKey && !mod && e.code === 'KeyW') {
+        e.preventDefault();
+        commands.closeTab();
+      } else if (e.altKey && !mod && /^Digit[1-9]$/.test(e.code)) {
+        const id = tabs[Number(e.code.slice(5)) - 1];
+        if (id) {
+          e.preventDefault();
+          setActiveId(id);
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [commands, tabs, setActiveId]);
+}
