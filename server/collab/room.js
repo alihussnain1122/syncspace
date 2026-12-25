@@ -25,13 +25,14 @@ export const MAX_CONNECTIONS_PER_ROOM = 50;
  *                    never modified or persisted.
  */
 export class Room {
-  constructor({ key, kind, id, workspaceId, db, logger }) {
+  constructor({ key, kind, id, workspaceId, db, logger, metrics }) {
     this.key = key;
     this.kind = kind;
     this.id = id; // ObjectId of file or workspace
     this.workspaceId = workspaceId; // hex string
     this.db = db;
     this.logger = logger;
+    this.metrics = metrics;
     this.doc = new Y.Doc({ gc: true });
     this.awareness = new awarenessProtocol.Awareness(this.doc);
     this.awareness.setLocalState(null); // the server has no presence of its own
@@ -62,6 +63,7 @@ export class Room {
         fileId: this.id,
         doc: this.doc,
         logger: this.logger,
+        metrics: this.metrics,
         onPersisted: (snapshot) => this.broadcast(encodePersisted(snapshot)),
         onStatus: (status) => this.broadcast(encodePersistStatus(status)),
       });

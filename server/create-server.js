@@ -4,6 +4,7 @@ import { createCollabServer } from './collab/server.js';
 import { createApiApp } from './http/app.js';
 import { trackHttpRequest, trackUpgrade } from './http/request-log.js';
 import { defaultLogger } from './lib/logger.js';
+import { createAppMetrics, upgradeResult } from './lib/metrics.js';
 import { createAuthService } from './services/auth.js';
 import { createWorkspaceService } from './services/workspaces.js';
 
@@ -21,12 +22,14 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
     treeChanged: (...a) => realtimeRef.current?.treeChanged(...a),
     sessionEnded: (...a) => realtimeRef.current?.sessionEnded(...a),
   };
+  let collab;
+  const metrics = createAppMetrics({ rooms: () => collab?.rooms.values() ?? [] });
   const auth = createAuthService({ db, config, realtime });
   const workspaces = createWorkspaceService({ db, realtime });
-  const collab = createCollabServer({ db, auth, config, logger });
+  collab = createCollabServer({ db, auth, config, logger, metrics });
   realtimeRef.current = collab.realtime;
 
-  const api = createApiApp({ db, config, auth, workspaces, logger });
+  const api = createApiApp({ db, config, auth, workspaces, logger, metrics });
 
   const tracking = { logger, trustProxy: config.trustProxy === true };
 
@@ -42,7 +45,11 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
     const finish = trackUpgrade(req, tracking);
     const { pathname } = new URL(req.url, 'http://localhost');
     if (pathname === COLLAB_PATH || pathname.startsWith(`${COLLAB_PATH}/`)) {
-      collab.handleUpgrade(req, socket, head).then(finish, () => finish(500));
+      const done = (status) => {
+        metrics.wsUpgrades.inc({ result: upgradeResult(status) });
+        finish(status);
+      };
+      collab.handleUpgrade(req, socket, head).then(done, () => done(500));
     } else if (nextUpgradeHandler) {
       // Next.js dev server uses a websocket for hot reloading (status not observable: logged as 101).
       finish(101);
@@ -57,6 +64,7 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
   return {
     server,
     collab,
+    metrics,
     auth,
     workspaces,
     async close() {

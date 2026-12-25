@@ -88,7 +88,7 @@ export async function request(baseUrl, path, { method = 'GET', cookie, body, ori
   } catch {
     json = null;
   }
-  return { status: res.status, json, headers: res.headers };
+  return { status: res.status, json, text, headers: res.headers };
 }
 
 let counter = 0;

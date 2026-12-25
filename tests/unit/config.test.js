@@ -58,3 +58,11 @@ describe('trust proxy configuration', () => {
     expect(() => load({ TRUST_PROXY: '1' })).toThrow(/TRUST_PROXY must be "true" or "false"/);
   });
 });
+
+describe('metrics token configuration', () => {
+  it('is disabled by default and requires at least 16 characters when set', () => {
+    expect(load({}).metricsToken).toBe('');
+    expect(load({ METRICS_TOKEN: 'x'.repeat(16) }).metricsToken).toBe('x'.repeat(16));
+    expect(() => load({ METRICS_TOKEN: 'short' })).toThrow(/METRICS_TOKEN must be at least 16 characters/);
+  });
+});

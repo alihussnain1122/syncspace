@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import { isDatabaseUnavailable } from '../db.js';
 import { HttpError } from '../lib/errors.js';
@@ -9,7 +10,7 @@ import { publicUser } from '../services/auth.js';
  * REST API mounted at /api. All handlers derive the acting user from the
  * session cookie; user/workspace ids in bodies are never trusted for authz.
  */
-export function createApiApp({ db, config, auth, workspaces, logger = defaultLogger }) {
+export function createApiApp({ db, config, auth, workspaces, logger = defaultLogger, metrics }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', false);
@@ -149,6 +150,16 @@ export function createApiApp({ db, config, auth, workspaces, logger = defaultLog
   app.delete('/api/files/:fileId', requireAuth, wrap(async (req, res) => {
     res.json(await workspaces.deleteNode(req.user._id, req.params.fileId));
   }));
+
+  // Opt-in Prometheus metrics (M1-T5). Without METRICS_TOKEN, or with a wrong
+  // or missing bearer token, the route is indistinguishable from an unknown one.
+  const metricsDigest = config.metricsToken ? createHash('sha256').update(config.metricsToken).digest() : null;
+  app.get('/api/metrics', (req, res, next) => {
+    const match = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+    const ok = metricsDigest && metrics && match && timingSafeEqual(createHash('sha256').update(match[1]).digest(), metricsDigest);
+    if (!ok) return next();
+    res.type('text/plain; version=0.0.4; charset=utf-8').send(metrics.registry.render());
+  });
 
   app.use('/api', (req, res) => res.status(404).json({ error: { code: 'not_found', message: 'Unknown API route.' } }));
 

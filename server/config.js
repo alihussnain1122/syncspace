@@ -54,6 +54,9 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
   }
   const trustProxy = proxySetting === 'true';
 
+  const metricsToken = env.METRICS_TOKEN || '';
+  if (metricsToken && metricsToken.length < 16) errors.push('METRICS_TOKEN must be at least 16 characters (or unset to disable /api/metrics).');
+
   const logLevel = env.LOG_LEVEL || 'info';
   if (!LOG_LEVELS.includes(logLevel)) errors.push(`LOG_LEVEL must be one of: ${LOG_LEVELS.join(', ')}.`);
 
@@ -76,5 +79,6 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
     allowRegistration,
     logLevel,
     trustProxy,
+    metricsToken,
   };
 }

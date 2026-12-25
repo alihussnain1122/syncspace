@@ -23,7 +23,7 @@ const HEARTBEAT_MS = 30_000;
  *   /collab/file/<fileId>            shared Y.Doc for one file
  *   /collab/workspace/<workspaceId>  workspace presence + tree notifications
  */
-export function createCollabServer({ db, auth, config, logger = defaultLogger }) {
+export function createCollabServer({ db, auth, config, logger = defaultLogger, metrics }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   const rooms = new Map();
   // Echo the request id (M1-T3) in the 101 response; ids are validated or generated, so header-safe.
@@ -36,7 +36,7 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger })
     if (!room) {
       // Inserted synchronously, so concurrent joins share one load (no
       // double-initialisation race).
-      room = new Room({ key, ...init, db, logger });
+      room = new Room({ key, ...init, db, logger, metrics });
       rooms.set(key, room);
       room.load().catch(() => {
         if (rooms.get(key) === room) rooms.delete(key);

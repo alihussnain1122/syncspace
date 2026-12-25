@@ -44,14 +44,16 @@ export class RoomPersistence {
    * @param {(snapshot: Uint8Array) => void} opts.onPersisted
    * @param {(status: 'ok'|'error') => void} opts.onStatus
    * @param {object} [opts.logger]
+   * @param {object} [opts.metrics] instruments from createAppMetrics (optional)
    */
-  constructor({ db, fileId, doc, onPersisted, onStatus, logger = defaultLogger, flushDelayMs = FLUSH_DELAY_MS }) {
+  constructor({ db, fileId, doc, onPersisted, onStatus, logger = defaultLogger, metrics, flushDelayMs = FLUSH_DELAY_MS }) {
     this.db = db;
     this.fileId = fileId;
     this.doc = doc;
     this.onPersisted = onPersisted;
     this.onStatus = onStatus;
     this.logger = logger;
+    this.metrics = metrics;
     this.flushDelayMs = flushDelayMs;
     this.pending = [];
     this.pendingBytes = 0;
@@ -112,6 +114,7 @@ export class RoomPersistence {
     const merged = batch.length === 1 ? batch[0] : Y.mergeUpdates(batch);
 
     this.flushing = (async () => {
+      const started = process.hrtime.bigint();
       try {
         await this.db.docUpdates.insertOne({
           fileId: this.fileId,
@@ -125,9 +128,12 @@ export class RoomPersistence {
         this.pendingBytes += batchBytes;
         this.failures += 1;
         this.setStatus('error');
+        this.metrics?.persistFlush.inc({ result: 'error' });
         this.logger.error?.('persistence.write_failed', 'Document update write failed', { fileId: this.fileId, attempt: this.failures, err });
         throw err;
       }
+      this.metrics?.persistFlush.inc({ result: 'ok' });
+      this.metrics?.persistFlushSeconds.observe({}, Number(process.hrtime.bigint() - started) / 1e9);
       this.failures = 0;
       this.persistedSnapshot = snapshot;
       this.writesSinceCompaction += 1;
@@ -157,16 +163,22 @@ export class RoomPersistence {
    * log merely contains duplicates, which Yjs applies idempotently.
    */
   async compact() {
-    const full = Y.encodeStateAsUpdate(this.doc);
-    const { insertedId } = await this.db.docUpdates.insertOne({
-      fileId: this.fileId,
-      update: Buffer.from(full),
-      size: full.byteLength,
-      compacted: true,
-      createdAt: new Date(),
-    });
-    await this.db.docUpdates.deleteMany({ fileId: this.fileId, _id: { $lt: insertedId } });
-    this.writesSinceCompaction = 1;
+    try {
+      const full = Y.encodeStateAsUpdate(this.doc);
+      const { insertedId } = await this.db.docUpdates.insertOne({
+        fileId: this.fileId,
+        update: Buffer.from(full),
+        size: full.byteLength,
+        compacted: true,
+        createdAt: new Date(),
+      });
+      await this.db.docUpdates.deleteMany({ fileId: this.fileId, _id: { $lt: insertedId } });
+      this.writesSinceCompaction = 1;
+    } catch (err) {
+      this.metrics?.persistCompaction.inc({ result: 'error' });
+      throw err;
+    }
+    this.metrics?.persistCompaction.inc({ result: 'ok' });
   }
 
   setStatus(status) {

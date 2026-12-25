@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createLogger } from '../../server/lib/logger.js';
-import { ORIGIN, createFile, createWorkspace, registerUser, request, startMongo, startServer } from '../helpers/harness.js';
+import { ORIGIN, createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, waitFor } from '../helpers/harness.js';
 
 // M1-T3: request ids and one access-log line per HTTP request / WebSocket upgrade.
+// M1-T5: opt-in Prometheus metrics.
 
 function captureLogger() {
   const lines = [];
@@ -140,6 +141,81 @@ describe('WebSocket upgrade ids and access log (M1-T3)', () => {
       expect(JSON.stringify(lines[0])).not.toContain(user.cookie.split('=')[1]);
     } finally {
       res.ws?.close();
+    }
+  });
+});
+
+describe('metrics endpoint (M1-T5)', () => {
+  const TOKEN = 'metrics-token-0123456789';
+  let ms;
+
+  beforeAll(async () => {
+    ms = await startServer(mongod.getUri(), { dbName: 'metrics-test', configOverrides: { metricsToken: TOKEN } });
+  });
+  afterAll(async () => {
+    await ms?.stop();
+  });
+
+  const scrape = (base, auth) => request(base, '/api/metrics', { headers: auth ? { authorization: auth } : {} });
+
+  function sample(text, name, labels = '') {
+    const line = text.split('\n').find((l) => l.startsWith(`${name}${labels} `));
+    return line ? Number(line.split(' ').pop()) : undefined;
+  }
+
+  it('is a 404 when METRICS_TOKEN is not configured, even with a bearer token', async () => {
+    const res = await scrape(server.baseUrl, `Bearer ${TOKEN}`);
+    expect(res.status).toBe(404);
+    expect(res.json.error.code).toBe('not_found');
+  });
+
+  it('is a 404 without the token or with a wrong one', async () => {
+    for (const auth of [undefined, 'Bearer wrong-token-0123456789', TOKEN, `Basic ${TOKEN}`]) {
+      const res = await scrape(ms.baseUrl, auth);
+      expect(res.status).toBe(404);
+      expect(res.json.error.code).toBe('not_found');
+    }
+  });
+
+  it('serves Prometheus text with the token', async () => {
+    const res = await scrape(ms.baseUrl, `Bearer ${TOKEN}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/^text\/plain; version=0\.0\.4/);
+    for (const name of ['rooms_open', 'ws_connections', 'ws_upgrades_total', 'persist_flush_total', 'persist_flush_seconds', 'persist_compaction_total']) {
+      expect(res.text).toContain(`# TYPE ${name} `);
+    }
+  });
+
+  it('counters change after a join and a flush, and labels never contain ids', async () => {
+    const before = (await scrape(ms.baseUrl, `Bearer ${TOKEN}`)).text;
+    const user = await registerUser(ms.baseUrl, 'Metrics');
+    const wsp = await createWorkspace(ms.baseUrl, user);
+    const file = await createFile(ms.baseUrl, user, wsp.id);
+    const session = openFile(ms, user, file.id);
+    try {
+      await waitFor(() => session.state.synced, { message: 'sync' });
+      session.ytext.insert(0, 'metrics test text');
+      const room = ms.collab.rooms.get(`file:${file.id}`);
+      await waitFor(() => room?.persistence?.hasPending, { message: 'update reaches the server' });
+      await room.persistence.flush();
+      const after = (await scrape(ms.baseUrl, `Bearer ${TOKEN}`)).text;
+
+      expect(sample(after, 'ws_upgrades_total', '{result="accepted"}')).toBeGreaterThan(sample(before, 'ws_upgrades_total', '{result="accepted"}') ?? 0);
+      expect(sample(after, 'persist_flush_total', '{result="ok"}')).toBeGreaterThan(sample(before, 'persist_flush_total', '{result="ok"}') ?? 0);
+      expect(sample(after, 'persist_flush_seconds_count')).toBeGreaterThan(sample(before, 'persist_flush_seconds_count') ?? 0);
+      expect(sample(after, 'rooms_open', '{kind="file"}')).toBeGreaterThanOrEqual(1);
+      expect(sample(after, 'ws_connections')).toBeGreaterThanOrEqual(1);
+
+      const labelValues = [...after.matchAll(/(\w+)="([^"]*)"/g)].map(([, k, v]) => ({ k, v }));
+      expect(labelValues.length).toBeGreaterThan(0);
+      for (const { k, v } of labelValues) {
+        expect(['kind', 'result', 'le']).toContain(k);
+        expect(v).not.toMatch(/[0-9a-f]{24}/);
+        expect(after).not.toContain(file.id);
+        expect(after).not.toContain(user.email);
+      }
+    } finally {
+      session.destroy();
     }
   });
 });

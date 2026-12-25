@@ -95,6 +95,7 @@ M7 Security & accounts (needs M1 CSP report data, M4 permissions)
 | M1-T1 | **Done — verified on GitHub** (commit `7f0bd3e`) | See "M1-T1 implementation notes" below; limitations listed there |
 | M1-T2 | **Done — verified locally** (GitHub CI runs on the commit that adds this line) | See "M1-T2 implementation notes" below |
 | M1-T3 | **Done — verified locally** | Request id (`X-Request-Id`, proxy id only with `TRUST_PROXY=true`), one `http.request` / `ws.upgrade` line per request with route pattern, status and duration; raw paths and query strings are never logged. `tests/integration/observability.test.js` |
+| M1-T5 | **Done — verified locally** | `GET /api/metrics` with `Authorization: Bearer $METRICS_TOKEN` (404 otherwise): `rooms_open{kind}`, `ws_connections`, `ws_upgrades_total{result}`, `persist_flush_total{result}`, `persist_flush_seconds`, `persist_compaction_total{result}`. Label values are declared allow-lists (anything else becomes `other`). The remaining §8 instruments are added by the tasks that introduce their features |
 | All other tasks | Not started | — |
 
 ### M1. Engineering baseline (S, about 1 week)
