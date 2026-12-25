@@ -115,7 +115,7 @@ update from client ─► Y.applyUpdate(roomDoc) ─► broadcast ─► pending
                                                    retry with exponential backoff (max 10 s)
 ```
 
-* Restore: on first join the room loads **all** stored updates in one transaction before accepting the connection. A room is created synchronously in the registry and its load promise is shared, so concurrent first joins cannot initialise twice.
+* Restore: on first join the room loads **all** stored updates with a single query (`find({ fileId })` sorted by `_id`; not a transaction) before accepting the connection. A room is created synchronously in the registry and its load promise is shared, so concurrent first joins cannot initialise twice.
 * "Saved" semantics: the client compares its own `Y.snapshot` (state vector **and** delete set) with the last persisted snapshot. Only if everything it knows is contained in what MongoDB acknowledged does it show **Saved**. Deletions are covered too.
 * Compaction: after 100 writes the room inserts one full-state update and then deletes older rows (`_id < new`). A crash between the two leaves duplicates, which Yjs ignores.
 * Room close: the last connection leaving starts a 2 s grace period, then the room flushes. If MongoDB is down the room stays in memory and retries instead of dropping edits.
