@@ -277,8 +277,8 @@ describe('startup recovery (M2-T12)', () => {
     // Seed the crash states directly: a deletion that stopped right after its root
     // CAS (child still active), a half-marked one, and a purge after its first step.
     const raw = (await import('mongodb')).MongoClient;
-    const { withDatabase } = await import('../helpers/harness.js');
-    const client = await raw.connect(withDatabase(mongod.getUri(), dbName));
+    // The database the server actually used (startServer prefixes names when TEST_MONGODB_URI is set).
+    const client = await raw.connect(s1.config.mongoUri);
     const files = client.db().collection('files');
     const recent = new Date(); // younger than 2 minutes: only startup recovery may resume it
     await files.updateOne(

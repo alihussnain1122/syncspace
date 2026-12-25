@@ -61,7 +61,7 @@ describe('workspace creation is atomic (M2-T13)', () => {
   });
 
   it('withTransaction rolls back every write of a failed callback and returns the result of a committed one', async () => {
-    const coll = server.db.client.db('transactions-test').collection('tx_probe');
+    const coll = server.db.client.db().collection('tx_probe');
     await coll.insertOne({ _id: 'seed' });
     await expect(
       withTransaction(server.db, async (session) => {

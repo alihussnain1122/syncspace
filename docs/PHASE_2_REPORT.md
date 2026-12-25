@@ -84,7 +84,7 @@ unable to get image 'mongo:7': failed to connect to the docker API at npipe:////
 
 ## M2-T1: replica-set spike (Q6, Q7)
 
-**Docker Desktop (Q6): blocked by the image download.** See the M1-T9 re-run above: `mongo:7` never downloads on this machine, so the compose replica set has not run in Docker. The compose file validates (`docker compose config --quiet`).
+**Docker Desktop (Q6): verified on 2026-12-26** (see "M2-T1 Docker verification" below). Earlier attempts were blocked by the image download (M1-T9 re-run above).
 
 **The same setup, verified against a real `mongod` (8.3.16, the mongodb-memory-server default, and 7.0.41, the newest 7.0 patch, which is what `mongo:7` tracks).** Started with the compose flags (`--replSet rs0`, bound to `127.0.0.1` on a spare port) and driven by a script that repeats each step of the compose setup:
 
@@ -116,7 +116,24 @@ Every row gave the same result on 7.0.41 and on 8.3.16.
 - **MongoDB 7 compatibility:** with `MONGOMS_VERSION=7.0.41` (only `mongod.exe` fetched by `npm run test:fetch-mongod`, 26 MB), the in-memory replica set reports `buildInfo.version` 7.0.41. The full Vitest suite passes 189/189 with the CI report guard, and the spike above passes unchanged.
 - **Why tests are not pinned to 7.0:** GitHub's `ubuntu-latest` runner is now Ubuntu 26.04. MongoDB publishes no Ubuntu 24.04 build of 7.0.41 (`mongodb-linux-x86_64-ubuntu2404-7.0.41.tgz` → 403; the 22.04 build exists). Pinning would most likely break CI, so CI keeps the 8.3.16 default. To re-check MongoDB 7 locally: `MONGOMS_VERSION=7.0.41 npm run test:fetch-mongod`, then `MONGOMS_VERSION=7.0.41 npm test`.
 
-**Docker limitation (exact).** Not verified: the `mongo:7` image pull, the container start, the healthcheck's `mongosh` init script, the healthy status, and a transaction through the published port. The init script's logic is the same as the verified spike, but its `mongosh` form has not run. Next step once the download works: `npm run db:up`, wait for `healthy`, `docker exec syncspace-mongo mongosh --quiet --eval "rs.status().ok"`, start the app with the default URI, check `/api/health`, and run one transaction. M2-T1 is marked verified only after that.
+**Docker limitation (exact).** Not verified: the `mongo:7` image pull, the container start, the healthcheck's `mongosh` init script, the healthy status, and a transaction through the published port. The init script's logic is the same as the verified spike, but its `mongosh` form has not run. Next step once the download works: `npm run db:up`, wait for `healthy`, `docker exec syncspace-mongo mongosh --quiet --eval "rs.status().ok"`, start the app with the default URI, check `/api/health`, and run one transaction. M2-T1 is marked verified only after that. *(Superseded: verified below.)*
+
+### M2-T1 Docker verification (2026-12-26)
+
+Docker Desktop 29.5.2, disk image moved by the user to `D:\DockerData\DockerDesktopWSL` (C: 4.3 GB free, D: 11 GB). Project configuration unchanged.
+
+**Why the pull had "stalled".** The image is 301 MB, 269 MB of it one layer. The host reaches the registry, and a direct ranged download of that layer from Docker's CDN ran at a sustained ~104 KB/s (8 MiB in 80 s), so the layer needs ~43 minutes. `docker pull` without a terminal prints only status changes, so a slow download shows as `Pulling fs layer` with no progress; the earlier attempts were stopped (after 7 minutes, and earlier) while still downloading. Containerd kept the partial download (169 MB when checked in its ingest directory), and one uncapped pull finished: `mongo:7` = `sha256:2e7d41a1f44c…`, MongoDB 7.0.50.
+
+**Results (`docker compose up -d mongo`):**
+- Container started (0 restarts); healthy after 15 s.
+- Healthcheck init script ran: first check exited 1 (rs0 initiated, not yet primary), every later check 0.
+- Idempotent: the same script run twice more exited 0; `rs.conf().version` stayed 1 and the term stayed 1; a direct `rs.initiate` returned `AlreadyInitialized`.
+- `rs.status()`: set `rs0`, member `127.0.0.1:27017` PRIMARY; `hello` from the host: writable primary, `me=127.0.0.1:27017`.
+- Through `127.0.0.1:27017?replicaSet=rs0`, SyncSpace's `connectDatabase` (replica set required) connected and built its indexes; `withTransaction` committed a workspace + membership; an aborted transaction's write was invisible to another client during the transaction and absent after the abort.
+- `server.js` (production build, dedicated verification database) passed the replica-set startup check, applied M-005, M-001, M-002 and M-006, and answered `/api/health` `{"ok":true,"database":"up"}`; its log contains no connection string.
+- With `TEST_MONGODB_URI` pointing at the container: full Vitest suite 247/247 on two consecutive runs; backup/restore suite 12/12.
+
+**Test fixes found by running against a persistent server (test code only).** The first run failed one recovery test: it seeded crash states through a raw client using the unprefixed database name while `startServer` prefixes names for an external server, so the states went to another database. The second run failed 12 tests that use fixed database names (`orphans-1`, `rs-commit`, `transactions-test`, `phase1-fixture`, ...), which collided with the first run's leftovers. A new harness helper `testDbName()` gives those names the per-run prefix `startServer` already used; the recovery test now connects to the server's own database. Afterwards the 130 test databases created during verification were dropped (the volume was new; it held no other database).
 
 ## M2-T2: replica set in compose and tests, startup check
 

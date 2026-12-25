@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { REPLICA_SET_REMEDIATION, ReplicaSetRequiredError, connectDatabase } from '../../server/db.js';
-import { startMongo, withDatabase } from '../helpers/harness.js';
+import { startMongo, testDbName, withDatabase } from '../helpers/harness.js';
 
 // Phase 2 M2-T2 (D2-1): the test database is a real single-node replica set,
 // transactions work against it (no mocks), and the server refuses to start
@@ -23,7 +23,7 @@ afterAll(async () => {
 
 describe('replica set (M2-T2)', () => {
   it('the harness database is a replica set with a primary', async () => {
-    const db = await connectDatabase(withDatabase(replSet.getUri(), 'rs-hello'), { logger: quiet, requireReplicaSet: true });
+    const db = await connectDatabase(withDatabase(replSet.getUri(), testDbName('rs-hello')), { logger: quiet, requireReplicaSet: true });
     try {
       const hello = await db.client.db().admin().command({ hello: 1 });
       expect(hello.setName).toBeTruthy();
@@ -34,7 +34,7 @@ describe('replica set (M2-T2)', () => {
   });
 
   it('commits a multi-collection transaction atomically, invisible to other readers until commit', async () => {
-    const db = await connectDatabase(withDatabase(replSet.getUri(), 'rs-commit'), { logger: quiet });
+    const db = await connectDatabase(withDatabase(replSet.getUri(), testDbName('rs-commit')), { logger: quiet });
     const raw = db.client.db();
     try {
       await raw.collection('a').insertOne({ _id: 'seed' }); // collections exist before the transaction
@@ -58,7 +58,7 @@ describe('replica set (M2-T2)', () => {
   });
 
   it('rolls back every write when the transaction aborts', async () => {
-    const db = await connectDatabase(withDatabase(replSet.getUri(), 'rs-abort'), { logger: quiet });
+    const db = await connectDatabase(withDatabase(replSet.getUri(), testDbName('rs-abort')), { logger: quiet });
     const raw = db.client.db();
     try {
       await raw.collection('a').insertOne({ _id: 'seed' });
@@ -81,7 +81,7 @@ describe('replica set (M2-T2)', () => {
   });
 
   it('aborts a transaction that conflicts with a concurrent write to the same document', async () => {
-    const db = await connectDatabase(withDatabase(replSet.getUri(), 'rs-conflict'), { logger: quiet });
+    const db = await connectDatabase(withDatabase(replSet.getUri(), testDbName('rs-conflict')), { logger: quiet });
     const raw = db.client.db();
     try {
       await raw.collection('c').insertOne({ _id: 'doc', n: 0 });

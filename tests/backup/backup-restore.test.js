@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { BSON, MongoClient } from 'mongodb';
-import { addMember, createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, waitFor, withDatabase } from '../helpers/harness.js';
+import { addMember, createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, testDbName, waitFor, withDatabase } from '../helpers/harness.js';
 import { connectDatabase } from '../../server/db.js';
 import { loadUpdates } from '../../server/collab/persistence.js';
 import { MIGRATIONS } from '../../server/migrations/index.js';
@@ -28,7 +28,7 @@ import { restoreDump } from '../../server/lib/backup-runner.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const BACKUP_SCRIPT = path.join(ROOT, 'scripts', 'backup.js');
-const SOURCE_DB = 'backup-source';
+const SOURCE_DB = testDbName('backup-source');
 const { EJSON } = BSON;
 const exe = process.platform === 'win32' ? '.exe' : '';
 
@@ -109,7 +109,7 @@ async function databaseExists(name) {
 }
 
 function freshTarget() {
-  const name = `backup-restored-${restoredDbs.length + 1}`;
+  const name = testDbName(`backup-restored-${restoredDbs.length + 1}`);
   restoredDbs.push(name);
   return name;
 }

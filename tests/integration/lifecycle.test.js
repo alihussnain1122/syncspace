@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { MongoClient, ObjectId } from 'mongodb';
-import { addMember, createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, tryUpgrade, waitFor, withDatabase } from '../helpers/harness.js';
+import { addMember, createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, testDbName, tryUpgrade, waitFor, withDatabase } from '../helpers/harness.js';
 import { toUint8 } from '../../server/collab/persistence.js';
 import { runMigrations } from '../../server/migrations/runner.js';
 import { m001FileState, m002ActiveNameIndex } from '../../server/migrations/m001-file-state.js';
@@ -56,7 +56,7 @@ afterAll(async () => {
 describe('file state and active-name index (M2-T6)', () => {
   it('migrates a Phase 1 database idempotently; uniqueness holds among active nodes; trashed and active may share a name', async () => {
     // Build the database exactly as Phase 1 left it: no `state`, full unique index.
-    const uri = withDatabase(mongod.getUri(), 'phase1-fixture');
+    const uri = withDatabase(mongod.getUri(), testDbName('phase1-fixture'));
     const raw = await MongoClient.connect(uri);
     const files = raw.db().collection('files');
     await files.createIndex({ workspaceId: 1, parentId: 1, name: 1 }, { unique: true });

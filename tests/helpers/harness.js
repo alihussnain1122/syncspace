@@ -19,6 +19,16 @@ export async function startMongo() {
   return MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
 }
 
+/**
+ * Database name for a test. Against an external server (TEST_MONGODB_URI) every
+ * run gets its own prefix, so fixed names never collide with a previous run's
+ * leftovers; the in-memory server is fresh per test file, so names stay as given.
+ */
+export function testDbName(name) {
+  if (!process.env.TEST_MONGODB_URI || name.startsWith(`t-${RUN_ID}-`)) return name;
+  return `t-${RUN_ID}-${name}`;
+}
+
 /** Returns the connection string with its database path replaced by `name`. */
 export function withDatabase(uri, name) {
   const u = new URL(uri);
@@ -38,8 +48,7 @@ export function testConfig(mongoUri, overrides = {}) {
 
 /** Starts the real API + collaboration server (without Next.js) on a random port. */
 export async function startServer(mongoUri, { dbName = 'syncspace-test', configOverrides, waitForIndexes = true, port: fixedPort = 0, logger = quietLogger } = {}) {
-  const name = process.env.TEST_MONGODB_URI ? `t-${RUN_ID}-${dbName}` : dbName;
-  const uri = withDatabase(mongoUri, name);
+  const uri = withDatabase(mongoUri, testDbName(dbName));
   const config = testConfig(uri, configOverrides);
   const db = await connectDatabase(uri, { logger: quietLogger, requireReplicaSet: true });
   if (waitForIndexes) await db.whenIndexed();

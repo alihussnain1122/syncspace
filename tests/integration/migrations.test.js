@@ -5,7 +5,7 @@ import { connectDatabase } from '../../server/db.js';
 import { createLogger } from '../../server/lib/logger.js';
 import { MIGRATIONS } from '../../server/migrations/index.js';
 import { MigrationError, runMigrations } from '../../server/migrations/runner.js';
-import { startMongo, withDatabase } from '../helpers/harness.js';
+import { startMongo, testDbName, withDatabase } from '../helpers/harness.js';
 
 // M1-T4: migration runner and schema_migrations.
 
@@ -22,7 +22,7 @@ let mongod;
 let n = 0;
 async function freshDb() {
   n += 1;
-  const uri = withDatabase(mongod.getUri(), `migrations-${process.pid}-${n}`);
+  const uri = withDatabase(mongod.getUri(), testDbName(`migrations-${process.pid}-${n}`));
   return { uri, db: await connectDatabase(uri, { logger: quiet }) };
 }
 

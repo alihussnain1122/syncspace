@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { ObjectId } from 'mongodb';
-import { startMongo, withDatabase } from '../helpers/harness.js';
+import { startMongo, testDbName, withDatabase } from '../helpers/harness.js';
 import { connectDatabase } from '../../server/db.js';
 import { loadUpdates, toUint8 } from '../../server/collab/persistence.js';
 import { recordBackup } from '../../server/lib/backups.js';
@@ -36,7 +36,7 @@ afterAll(async () => {
 });
 
 async function freshDb() {
-  const uri = withDatabase(mongod.getUri(), `orphans-${++n}`);
+  const uri = withDatabase(mongod.getUri(), testDbName(`orphans-${++n}`));
   return { uri, db: await connectDatabase(uri, { logger: quiet }) };
 }
 
