@@ -234,7 +234,10 @@ describe('room authorization (Scenario F)', () => {
     await synced(b);
     await request(server.baseUrl, `/api/files/${file.id}`, { method: 'DELETE', cookie: alice.cookie });
     await waitFor(() => b.state.fatal?.code === 'file_deleted', { message: 'file deleted' });
-    expect(await server.db.docUpdates.countDocuments({ fileId: new (await import('mongodb')).ObjectId(file.id) })).toBe(0);
+    // Phase 2 (M2-T9): the file moves to the trash with its history kept for restore.
+    const { ObjectId } = await import('mongodb');
+    expect((await server.db.files.findOne({ _id: new ObjectId(file.id) })).state).toBe('trashed');
+    expect(server.collab.rooms.has(`file:${file.id}`)).toBe(false);
   });
 
   it('ends realtime sessions on logout', async () => {

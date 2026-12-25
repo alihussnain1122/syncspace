@@ -284,8 +284,8 @@ export default function IdeApp({ workspaceId }) {
         title={pendingDelete ? `Delete ${pendingDelete.type === 'folder' ? 'folder' : 'file'} "${pendingDelete.name}"?` : ''}
         description={
           pendingDelete?.type === 'folder'
-            ? `This permanently deletes the folder${deleteDescendantCount ? ` and its ${deleteDescendantCount} item${deleteDescendantCount === 1 ? '' : 's'}` : ''} for every member. Collaborators editing these files will be disconnected.`
-            : 'This permanently deletes the file and its contents for every member. Collaborators editing it will be disconnected.'
+            ? `This moves the folder${deleteDescendantCount ? ` and its ${deleteDescendantCount} item${deleteDescendantCount === 1 ? '' : 's'}` : ''} to the trash for every member. Collaborators editing these files will be disconnected; their saved edits are kept in the trash.`
+            : 'This moves the file to the trash for every member. Collaborators editing it will be disconnected; their saved edits are kept in the trash.'
         }
         footer={
           <>

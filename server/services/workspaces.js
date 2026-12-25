@@ -3,6 +3,7 @@ import { validateEmail, validateNodeName, validateWorkspaceName } from '../../sr
 import { colorForUser } from '../../src/shared/colors.js';
 import { badRequest, conflict, forbidden, HttpError, notFound } from '../lib/errors.js';
 import { toObjectId } from '../lib/http-utils.js';
+import { createLifecycle, inactiveConflict } from './lifecycle.js';
 
 export const TEXT_FIELD = 'content';
 const MAX_NODES_PER_WORKSPACE = 2000;
@@ -36,7 +37,9 @@ export function serializeNode(node) {
   };
 }
 
-export function createWorkspaceService({ db, realtime }) {
+export function createWorkspaceService({ db, realtime, logger, metrics }) {
+  const lifecycle = createLifecycle({ db, realtime, logger, metrics });
+
   /**
    * The single authorization primitive: resolves a workspace id from the URL
    * to a workspace the given user is a member of. Unknown and unauthorized
@@ -52,12 +55,17 @@ export function createWorkspaceService({ db, realtime }) {
     return { workspace, membership };
   }
 
-  /** Resolves a file id to a node whose workspace the user belongs to. */
-  async function requireNodeAccess(userId, nodeIdRaw) {
+  /**
+   * Resolves a file id to a node whose workspace the user belongs to.
+   * G1 (architecture §2.3): by default only active nodes are visible (404 otherwise).
+   * Mutations pass the lifecycle states they handle themselves, so a request that
+   * loses a race gets a 409 rather than a 404.
+   */
+  async function requireNodeAccess(userId, nodeIdRaw, { states = ['active'] } = {}) {
     const nodeId = toObjectId(nodeIdRaw);
     if (!nodeId) throw notFound('File not found.');
     const node = await db.files.findOne({ _id: nodeId });
-    if (!node) throw notFound('File not found.');
+    if (!node || !states.includes(node.state)) throw notFound('File not found.');
     const membership = await db.memberships.findOne({ workspaceId: node.workspaceId, userId });
     if (!membership) throw notFound('File not found.');
     return { node, membership };
@@ -69,19 +77,6 @@ export function createWorkspaceService({ db, realtime }) {
     const update = Y.encodeStateAsUpdate(doc);
     doc.destroy();
     await db.docUpdates.insertOne({ fileId, update: Buffer.from(update), size: update.byteLength, createdAt: new Date() });
-  }
-
-  async function collectDescendants(workspaceId, rootId) {
-    const ids = [rootId];
-    let frontier = [rootId];
-    while (frontier.length) {
-      const children = await db.files
-        .find({ workspaceId, parentId: { $in: frontier } }, { projection: { _id: 1 } })
-        .toArray();
-      frontier = children.map((c) => c._id);
-      ids.push(...frontier);
-    }
-    return ids;
   }
 
   return {
@@ -112,6 +107,7 @@ export function createWorkspaceService({ db, realtime }) {
         parentId: null,
         name: 'README.md',
         type: 'file',
+        state: 'active',
         createdBy: userId,
         createdAt: now,
         updatedAt: now,
@@ -176,7 +172,7 @@ export function createWorkspaceService({ db, realtime }) {
 
     async listNodes(userId, workspaceId) {
       const { workspace } = await requireMembership(userId, workspaceId);
-      const nodes = await db.files.find({ workspaceId: workspace._id }).sort({ type: -1, name: 1 }).toArray();
+      const nodes = await db.files.find({ workspaceId: workspace._id, state: 'active' }).sort({ type: -1, name: 1 }).toArray();
       return nodes.map(serializeNode);
     },
 
@@ -189,7 +185,9 @@ export function createWorkspaceService({ db, realtime }) {
       if (parentId !== null && parentId !== undefined && parentId !== '') {
         const pid = toObjectId(parentId);
         parent = pid && (await db.files.findOne({ _id: pid, workspaceId: workspace._id }));
-        if (!parent || parent.type !== 'folder') throw badRequest('Parent folder not found.', { field: 'parentId' });
+        if (!parent || parent.type !== 'folder' || parent.state === 'purging') throw badRequest('Parent folder not found.', { field: 'parentId' });
+        // G5: nothing is created inside a folder that is being deleted or is in the trash.
+        if (parent.state !== 'active') throw inactiveConflict(parent);
       }
       const count = await db.files.countDocuments({ workspaceId: workspace._id });
       if (count >= MAX_NODES_PER_WORKSPACE) throw badRequest('This workspace has reached its file limit.');
@@ -200,10 +198,21 @@ export function createWorkspaceService({ db, realtime }) {
           parentId: parent ? parent._id : null,
           name: v.value,
           type,
+          state: 'active',
           createdBy: userId,
           createdAt: now,
           updatedAt: now,
         });
+        // A delete of the parent may have started after the check above. Re-read it:
+        // if it is no longer active, remove the new (empty) node, so no active
+        // orphan is left (the deletion's re-sweep covers the other interleaving).
+        if (parent) {
+          const current = await db.files.findOne({ _id: parent._id }, { projection: { state: 1 } });
+          if (current?.state !== 'active') {
+            await db.files.deleteOne({ _id: insertedId, state: 'active' });
+            throw inactiveConflict(current);
+          }
+        }
         const node = await db.files.findOne({ _id: insertedId });
         realtime.treeChanged(workspace._id.toHexString());
         return serializeNode(node);
@@ -214,31 +223,31 @@ export function createWorkspaceService({ db, realtime }) {
     },
 
     async renameNode(userId, nodeId, { name }) {
-      const { node } = await requireNodeAccess(userId, nodeId);
+      const { node } = await requireNodeAccess(userId, nodeId, { states: ['active', 'deleting', 'trashed'] });
+      if (node.state !== 'active') throw inactiveConflict(node);
       const v = validateNodeName(name);
       if (!v.ok) throw badRequest(v.error, { field: 'name' });
       if (v.value === node.name) return serializeNode(node);
+      let res;
       try {
-        await db.files.updateOne({ _id: node._id }, { $set: { name: v.value, updatedAt: new Date() } });
+        // G5: conditional on the node still being active (a concurrent delete wins → 409).
+        res = await db.files.updateOne({ _id: node._id, state: 'active' }, { $set: { name: v.value, updatedAt: new Date() } });
       } catch (err) {
         if (err?.code === 11000) throw conflict(`"${v.value}" already exists in this folder.`);
         throw err;
       }
+      if (!res.matchedCount) throw inactiveConflict(await db.files.findOne({ _id: node._id }, { projection: { state: 1 } }));
       realtime.treeChanged(node.workspaceId.toHexString());
       return serializeNode(await db.files.findOne({ _id: node._id }));
     },
 
+    /** Moves the node and its subtree to the trash (M2-T9); history is kept for restore. */
     async deleteNode(userId, nodeId) {
-      const { node } = await requireNodeAccess(userId, nodeId);
-      const ids = node.type === 'folder' ? await collectDescendants(node.workspaceId, node._id) : [node._id];
-      // Close live rooms (and wait for in-flight writes) before deleting, so no
-      // connection keeps editing a deleted file and no update is re-inserted.
-      await realtime.filesDeleted(ids.map((id) => id.toHexString()));
-      await db.files.deleteMany({ _id: { $in: ids }, workspaceId: node.workspaceId });
-      await db.docUpdates.deleteMany({ fileId: { $in: ids } });
-      realtime.treeChanged(node.workspaceId.toHexString());
-      return { deleted: ids.map((id) => id.toHexString()) };
+      const { node } = await requireNodeAccess(userId, nodeId, { states: ['active', 'deleting', 'trashed'] });
+      return lifecycle.deleteNode(userId, node);
     },
+
+    lifecycle,
 
     async getNode(userId, nodeId) {
       const { node } = await requireNodeAccess(userId, nodeId);

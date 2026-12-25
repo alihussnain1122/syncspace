@@ -28,6 +28,15 @@ export class ReplicaSetRequiredError extends Error {
   }
 }
 
+// File names are unique among ACTIVE siblings only (architecture §7, M-002): a
+// trashed node may share its name with an active one. Phase 1's full unique index
+// (LEGACY_FILE_NAME_INDEX) is dropped by migration M-002 after this one exists.
+export const FILE_NAME_INDEX = {
+  key: { workspaceId: 1, parentId: 1, name: 1 },
+  options: { name: 'files_active_name', unique: true, partialFilterExpression: { state: 'active' } },
+};
+export const LEGACY_FILE_NAME_INDEX = 'workspaceId_1_parentId_1_name_1';
+
 const COLLECTIONS = {
   users: 'users',
   sessions: 'sessions',
@@ -87,7 +96,11 @@ export async function connectDatabase(uri, { logger = defaultLogger, healthInter
       collections.sessions.createIndex({ userId: 1 }),
       collections.memberships.createIndex({ workspaceId: 1, userId: 1 }, { unique: true }),
       collections.memberships.createIndex({ userId: 1 }),
-      collections.files.createIndex({ workspaceId: 1, parentId: 1, name: 1 }, { unique: true }),
+      collections.files.createIndex(FILE_NAME_INDEX.key, FILE_NAME_INDEX.options),
+      // Lifecycle (architecture §7): trash listing and restore by deletion, and the sweeper.
+      collections.files.createIndex({ workspaceId: 1, state: 1, trashRootId: 1 }),
+      collections.files.createIndex({ deletionId: 1 }, { sparse: true }),
+      collections.files.createIndex({ state: 1, trashedAt: 1 }),
       collections.docUpdates.createIndex({ fileId: 1, _id: 1 }),
     ]);
   }

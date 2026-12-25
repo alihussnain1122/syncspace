@@ -56,6 +56,8 @@ export class Room {
     // plus the size of every update applied since (merging never grows the state).
     this.stateBytesEstimate = 0;
     this.sizeStatus = SIZE_OK;
+    // G3 write stop (M2-T8): once the file is fenced for deletion, edits are dropped.
+    this.acceptingUpdates = true;
   }
 
   load() {
@@ -160,6 +162,11 @@ export class Room {
           if (syncType === syncProtocol.messageYjsSyncStep1) {
             syncProtocol.readSyncStep1(decoder, encoder, this.doc);
           } else if (syncType === syncProtocol.messageYjsSyncStep2 || syncType === syncProtocol.messageYjsUpdate) {
+            if (!this.acceptingUpdates) {
+              // The file is being deleted: never apply (or persist) edits sent after the fence.
+              this.metrics?.updatesRejected.inc({ reason: 'deleting' });
+              return;
+            }
             if (!this.applyClientUpdate(conn, decoding.readVarUint8Array(decoder))) return;
           }
         } else {
@@ -264,6 +271,22 @@ export class Room {
     if (next === this.sizeStatus) return;
     this.sizeStatus = next;
     this.broadcast(encodeSizeStatus(next));
+  }
+
+  /**
+   * Deletion drain, steps G3 and the final flush (architecture §2.3 step 5):
+   * stop accepting edits, then make every edit accepted before the stop durable.
+   * Rejects if the flush fails (MongoDB down): the room must then stay in memory.
+   */
+  async stopWritesAndFlush() {
+    this.acceptingUpdates = false;
+    if (!this.persistence) return;
+    await this.persistence.flush();
+    if (this.persistence.hasPending) {
+      const err = new Error('Pending document updates could not be written');
+      err.code = 'FLUSH_INCOMPLETE';
+      throw err;
+    }
   }
 
   removeConnection(conn, onEmpty) {

@@ -24,15 +24,22 @@ const HEARTBEAT_MS = 30_000;
  *   /collab/workspace/<workspaceId>  workspace presence + tree notifications
  */
 export function createCollabServer({ db, auth, config, logger = defaultLogger, metrics }) {
+  const testHooks = {};
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   const rooms = new Map();
+  // G2 fence registry (M2-T7): fileId hex -> deletionId. A fenced file gets no new
+  // room and no new connection in this process.
+  const fences = new Map();
+  const isFenced = (key) => key.startsWith('file:') && fences.has(key.slice(5));
   const limits = { maxFileTextChars: config.maxFileTextChars, maxFileStateBytes: config.maxFileStateBytes };
   // Echo the request id (M1-T3) in the 101 response; ids are validated or generated, so header-safe.
   wss.on('headers', (headers, req) => {
     if (req.id) headers.push(`X-Request-Id: ${req.id}`);
   });
 
+  /** Returns the room, or null if the file is fenced for deletion. */
   function getRoom(key, init) {
+    if (isFenced(key)) return null;
     let room = rooms.get(key);
     if (!room) {
       // Inserted synchronously, so concurrent joins share one load (no
@@ -88,8 +95,10 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
 
     let workspaceId;
     if (kind === 'file') {
-      const file = await db.files.findOne({ _id: id }, { projection: { workspaceId: 1, type: 1 } });
+      const file = await db.files.findOne({ _id: id }, { projection: { workspaceId: 1, type: 1, state: 1 } });
       if (!file || file.type !== 'file') return { status: 403, text: 'Forbidden' };
+      // G1 durable state: only active files can be opened (deleting, trashed, purging are refused).
+      if (file.state !== 'active') return { status: 404, text: 'Not Found' };
       workspaceId = file.workspaceId;
     } else {
       workspaceId = id;
@@ -124,6 +133,10 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
       return reject(socket, 503, 'Service Unavailable', req.id);
     }
     if (!result.ok) return reject(socket, result.status, result.text, req.id);
+    // G2, re-checked after every await (M2-T7): a deletion may have fenced the file meanwhile.
+    const fenced = () => isFenced(result.key);
+    await testHooks.afterAuthorize?.(result.key);
+    if (fenced()) return reject(socket, 404, 'Not Found', req.id);
 
     let room = getRoom(result.key, result.init);
     try {
@@ -132,18 +145,29 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
       log.error?.('collab.load_failed', 'Failed to load room', { room: result.key, err });
       return reject(socket, 503, 'Service Unavailable', req.id);
     }
+    await testHooks.afterLoad?.(result.key);
+    if (fenced()) return reject(socket, 404, 'Not Found', req.id);
     if (room.destroyed) {
       room = getRoom(result.key, result.init);
+      if (!room) return reject(socket, 404, 'Not Found', req.id);
       try {
         await room.load();
       } catch {
         return reject(socket, 503, 'Service Unavailable', req.id);
       }
+      if (fenced() || room.destroyed) return reject(socket, 404, 'Not Found', req.id);
     }
     if (room.conns.size >= MAX_CONNECTIONS_PER_ROOM) return reject(socket, 503, 'Service Unavailable', req.id);
     if (socket.destroyed) return 499;
+    // Last check, immediately before the upgrade; the callback checks again in the
+    // same synchronous step that adds the connection.
+    if (fenced()) return reject(socket, 404, 'Not Found', req.id);
 
     wss.handleUpgrade(req, socket, head, (ws) => {
+      if (fenced() || room.destroyed) {
+        ws.close(CLOSE_FILE_DELETED, 'File deleted');
+        return;
+      }
       const conn = { ws, ...result.conn, controlledIds: new Set(), alive: true };
       ws.binaryType = 'arraybuffer';
       ws.on('pong', () => {
@@ -192,16 +216,35 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
         }
       }
     },
-    async filesDeleted(fileIds) {
-      const closing = [];
-      for (const id of fileIds) {
-        const room = rooms.get(`file:${id}`);
-        if (!room) continue;
-        rooms.delete(room.key);
-        room.closeConnections(() => true, CLOSE_FILE_DELETED, 'File deleted');
-        closing.push(room.destroy({ discard: true }));
-      }
-      await Promise.all(closing);
+    /** G2: from now on no room is created and no connection joins for these files. */
+    fence(fileIds, deletionId) {
+      for (const id of fileIds) fences.set(id, deletionId);
+    },
+    /** Releases fences held by this deletion only. */
+    unfence(fileIds, deletionId) {
+      for (const id of fileIds) if (fences.get(id) === deletionId) fences.delete(id);
+    },
+    isFenced: (fileId) => fences.has(fileId),
+    /**
+     * Deletion drain (architecture §2.3 step 5) for fenced files: write stop (G3),
+     * final flush (edits accepted before the stop are kept), close with 4404,
+     * disable persistence (G4) and destroy the room. If a flush fails the room is
+     * kept in memory, fenced and read-only, and this rejects (the caller answers 503).
+     */
+    async drainFiles(fileIds) {
+      const results = await Promise.allSettled(
+        fileIds.map(async (id) => {
+          const room = rooms.get(`file:${id}`);
+          if (!room) return;
+          await room.load().catch(() => {});
+          await room.stopWritesAndFlush();
+          if (rooms.get(room.key) === room) rooms.delete(room.key);
+          room.closeConnections(() => true, CLOSE_FILE_DELETED, 'File deleted');
+          await room.destroy();
+        }),
+      );
+      const failed = results.find((r) => r.status === 'rejected');
+      if (failed) throw failed.reason;
     },
     treeChanged(workspaceId) {
       rooms.get(`workspace:${workspaceId}`)?.notifyTreeChanged();
@@ -217,6 +260,8 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
     handleUpgrade,
     realtime,
     rooms,
+    /** Test-only pause points inside handleUpgrade; empty in production. */
+    testHooks,
     /** Gracefully flushes every room (used on shutdown and in tests). */
     async close() {
       clearInterval(heartbeat);

@@ -20,14 +20,17 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
   const realtimeRef = {};
   const realtime = {
     memberRemoved: (...a) => realtimeRef.current?.memberRemoved(...a),
-    filesDeleted: (...a) => realtimeRef.current?.filesDeleted(...a),
+    // Deletion lifecycle (M2-T7..T9). No collab server (never in practice): nothing to fence or drain.
+    fence: (...a) => realtimeRef.current?.fence(...a),
+    unfence: (...a) => realtimeRef.current?.unfence(...a),
+    drainFiles: async (...a) => realtimeRef.current?.drainFiles(...a),
     treeChanged: (...a) => realtimeRef.current?.treeChanged(...a),
     sessionEnded: (...a) => realtimeRef.current?.sessionEnded(...a),
   };
   let collab;
   const metrics = createAppMetrics({ rooms: () => collab?.rooms.values() ?? [] });
   const auth = createAuthService({ db, config, realtime });
-  const workspaces = createWorkspaceService({ db, realtime });
+  const workspaces = createWorkspaceService({ db, realtime, logger, metrics });
   collab = createCollabServer({ db, auth, config, logger, metrics });
   realtimeRef.current = collab.realtime;
 
