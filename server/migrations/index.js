@@ -5,7 +5,8 @@
 // entries once released; add new ones at the end.
 import { m001FileState, m002ActiveNameIndex } from './m001-file-state.js';
 import { m005FileSizeAudit } from './m005-file-size-audit.js';
+import { m006OrphanHistory } from './m006-orphan-history.js';
 
 // Ids carry the architecture numbers (§9.2); the list order is the apply order.
 // M-005 shipped first (M2-T5); M-001/M-002 follow it (M2-T6). They are independent.
-export const MIGRATIONS = [m005FileSizeAudit, m001FileState, m002ActiveNameIndex];
+export const MIGRATIONS = [m005FileSizeAudit, m001FileState, m002ActiveNameIndex, m006OrphanHistory];

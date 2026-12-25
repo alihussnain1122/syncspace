@@ -47,6 +47,9 @@ const COLLECTIONS = {
   schemaMigrations: 'schema_migrations',
   // Created by M5 (search); purge already removes a purged file's entries (M2-T11).
   searchIndex: 'search_index',
+  // Backup markers (M2-T14) and migration reports (M-006, orphan purges).
+  backups: 'backups',
+  migrationReports: 'migration_reports',
 };
 
 /**
@@ -104,6 +107,9 @@ export async function connectDatabase(uri, { logger = defaultLogger, healthInter
       collections.files.createIndex({ deletionId: 1 }, { sparse: true }),
       collections.files.createIndex({ state: 1, trashedAt: 1 }),
       collections.docUpdates.createIndex({ fileId: 1, _id: 1 }),
+      // Orphan quarantine markers (architecture §9.6): only marked rows are indexed.
+      collections.docUpdates.createIndex({ 'orphan.runId': 1 }, { partialFilterExpression: { 'orphan.runId': { $exists: true } } }),
+      collections.backups.createIndex({ createdAt: -1 }),
     ]);
   }
 

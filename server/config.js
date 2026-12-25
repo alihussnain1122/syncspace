@@ -92,5 +92,7 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
     metricsToken,
     maxFileTextChars,
     maxFileStateBytes,
+    // Where scripts/backup.js writes dumps and large orphan reports go (§2.5, §9.6).
+    backupDir: env.BACKUP_DIR || 'backups',
   };
 }

@@ -30,7 +30,7 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
   let collab;
   const metrics = createAppMetrics({ rooms: () => collab?.rooms.values() ?? [] });
   const auth = createAuthService({ db, config, realtime });
-  const workspaces = createWorkspaceService({ db, realtime, logger, metrics });
+  const workspaces = createWorkspaceService({ db, realtime, logger, metrics, reportDir: config.backupDir });
   collab = createCollabServer({ db, auth, config, logger, metrics });
   realtimeRef.current = collab.realtime;
   // Lifecycle sweeper (M2-T11/T12): startup recovery now, then every 10 minutes.

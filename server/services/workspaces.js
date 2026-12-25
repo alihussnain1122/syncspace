@@ -5,6 +5,7 @@ import { badRequest, conflict, forbidden, HttpError, notFound } from '../lib/err
 import { toObjectId } from '../lib/http-utils.js';
 import { createLifecycle, inactiveConflict } from './lifecycle.js';
 import { requirePermission } from './permissions.js';
+import { withTransaction } from '../lib/transactions.js';
 
 export const TEXT_FIELD = 'content';
 const MAX_NODES_PER_WORKSPACE = 2000;
@@ -38,8 +39,10 @@ export function serializeNode(node) {
   };
 }
 
-export function createWorkspaceService({ db, realtime, logger, metrics }) {
-  const lifecycle = createLifecycle({ db, realtime, logger, metrics });
+export function createWorkspaceService({ db, realtime, logger, metrics, reportDir }) {
+  const lifecycle = createLifecycle({ db, realtime, logger, metrics, reportDir });
+  // Test-only fault injection points (M2-T13); empty in production.
+  const testHooks = {};
 
   /**
    * The single authorization primitive: resolves a workspace id from the URL
@@ -72,12 +75,12 @@ export function createWorkspaceService({ db, realtime, logger, metrics }) {
     return { node, membership };
   }
 
-  async function seedDocument(fileId, text) {
+  function seedUpdate(text) {
     const doc = new Y.Doc();
     doc.getText(TEXT_FIELD).insert(0, text);
     const update = Y.encodeStateAsUpdate(doc);
     doc.destroy();
-    await db.docUpdates.insertOne({ fileId, update: Buffer.from(update), size: update.byteLength, createdAt: new Date() });
+    return update;
   }
 
   return {
@@ -101,19 +104,20 @@ export function createWorkspaceService({ db, realtime, logger, metrics }) {
       const count = await db.memberships.countDocuments({ userId, role: 'owner' });
       if (count >= MAX_WORKSPACES_PER_USER) throw badRequest('Workspace limit reached.');
       const now = new Date();
-      const { insertedId } = await db.workspaces.insertOne({ name: v.value, ownerId: userId, createdAt: now });
-      await db.memberships.insertOne({ workspaceId: insertedId, userId, role: 'owner', createdAt: now });
-      const readme = await db.files.insertOne({
-        workspaceId: insertedId,
-        parentId: null,
-        name: 'README.md',
-        type: 'file',
-        state: 'active',
-        createdBy: userId,
-        createdAt: now,
-        updatedAt: now,
+      const seed = seedUpdate(WELCOME);
+      // Workspace + owner membership + README record + seed update commit together
+      // (M2-T13): a failure leaves no partial workspace behind.
+      const insertedId = await withTransaction(db, async (session) => {
+        const { insertedId: wsId } = await db.workspaces.insertOne({ name: v.value, ownerId: userId, createdAt: now }, { session });
+        await db.memberships.insertOne({ workspaceId: wsId, userId, role: 'owner', createdAt: now }, { session });
+        const readme = await db.files.insertOne(
+          { workspaceId: wsId, parentId: null, name: 'README.md', type: 'file', state: 'active', createdBy: userId, createdAt: now, updatedAt: now },
+          { session },
+        );
+        await testHooks.beforeSeed?.();
+        await db.docUpdates.insertOne({ fileId: readme.insertedId, update: Buffer.from(seed), size: seed.byteLength, createdAt: now }, { session });
+        return wsId;
       });
-      await seedDocument(readme.insertedId, WELCOME);
       const ws = await db.workspaces.findOne({ _id: insertedId });
       return serializeWorkspace(ws, 'owner');
     },
@@ -271,6 +275,7 @@ export function createWorkspaceService({ db, realtime, logger, metrics }) {
     },
 
     lifecycle,
+    testHooks,
 
     async getNode(userId, nodeId) {
       const { node } = await requireNodeAccess(userId, nodeId);

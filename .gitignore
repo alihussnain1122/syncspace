@@ -19,3 +19,8 @@ mongodb-*.zip
 
 # Local reproduction of the CI Vitest report check (scripts/ci/check-vitest-report.js)
 vitest-report.json
+
+# Database dumps contain user data (scripts/backup.js, BACKUP_DIR). Never commit them.
+backups/
+*.archive
+syncspace-*.gz

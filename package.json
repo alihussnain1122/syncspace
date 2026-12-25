@@ -18,6 +18,7 @@
     "db:up": "docker compose up -d mongo",
     "db:down": "docker compose down",
     "db:migrate": "node scripts/migrate.js",
+    "db:backup": "node scripts/backup.js",
     "dev:add-member": "node scripts/add-member.js"
   },
   "dependencies": {

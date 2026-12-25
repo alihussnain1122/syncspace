@@ -123,8 +123,16 @@ export function createRegistry() {
 export function createAppMetrics({ rooms = () => [] } = {}) {
   const registry = createRegistry();
   const result = ['ok', 'error'];
+  // Rows of doc_updates marked as orphaned (§9.6); refreshed by the migration and the sweeper.
+  let orphanRows = 0;
+  registry.gauge('doc_updates_orphan_rows', 'History rows marked as orphaned (file record missing); never deleted automatically.', {}, () => [{ labels: {}, value: orphanRows }]);
   return {
     registry,
+    orphanRows: {
+      set(n) {
+        orphanRows = n;
+      },
+    },
     roomsOpen: registry.gauge('rooms_open', 'Collaboration rooms currently loaded in memory.', { kind: ['file', 'workspace'] }, () =>
       [...rooms()].map((r) => ({ labels: { kind: r.kind }, value: 1 })).concat([{ labels: { kind: 'file' }, value: 0 }, { labels: { kind: 'workspace' }, value: 0 }]),
     ),

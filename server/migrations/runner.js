@@ -1,3 +1,4 @@
+import { BackupRequiredError, hasData, hasRecentBackup, recordExternalBackup } from '../lib/backups.js';
 import { defaultLogger } from '../lib/logger.js';
 import { MIGRATIONS } from './index.js';
 
@@ -31,9 +32,11 @@ async function waitForDatabase(db, timeoutMs) {
  * @param {Array<{ id: string, description?: string, up: Function, verify?: Function }>} [opts.migrations]
  * @param {boolean} [opts.dryRun] report pending migrations without applying them
  * @param {object} [opts.config] application config, passed to each migration (e.g. size limits)
+ * @param {string} [opts.backupPath] a dump the operator just took (`--backup <path>`); recorded as the backup marker
+ * @param {Date} [opts.now] clock (tests)
  * @returns {Promise<{ applied: string[], pending: string[] }>}
  */
-export async function runMigrations(db, { migrations = MIGRATIONS, logger = defaultLogger, dryRun = false, dbTimeoutMs = 60_000, config = {} } = {}) {
+export async function runMigrations(db, { migrations = MIGRATIONS, logger = defaultLogger, dryRun = false, dbTimeoutMs = 60_000, config = {}, backupPath, now = new Date() } = {}) {
   const ids = migrations.map((m) => m.id);
   if (new Set(ids).size !== ids.length) throw new Error('Duplicate migration ids.');
   // Nothing to do: do not touch (or wait for) the database, so startup keeps
@@ -49,6 +52,20 @@ export async function runMigrations(db, { migrations = MIGRATIONS, logger = defa
   if (dryRun || !pending.length) {
     logger.info?.('migration.status', dryRun ? 'Migrations pending (dry run, nothing applied)' : 'Database is up to date', { pending: pending.map((m) => m.id) });
     return { applied: [], pending: pending.map((m) => m.id) };
+  }
+
+  // Migrations that change stored data (`requiresBackup`) refuse to run without a
+  // backup marker newer than 24 hours (architecture §9.6, M2-T14). A database with
+  // no data (fresh install) has nothing to protect and is exempt.
+  if (pending.some((m) => m.requiresBackup)) {
+    try {
+      if (backupPath) await recordExternalBackup(db, backupPath, { now });
+      if ((await hasData(db)) && !(await hasRecentBackup(db, { now }))) throw new BackupRequiredError(pending.find((m) => m.requiresBackup).id);
+    } catch (err) {
+      const id = pending.find((m) => m.requiresBackup).id;
+      logger.error?.('migration.backup_required', 'Migration needs a recent backup; startup stopped', { migration: id, err });
+      throw new MigrationError(id, err);
+    }
   }
 
   const applied = [];

@@ -66,6 +66,7 @@ npm run db:up               # starts a MongoDB 7 replica set (rs0) in Docker on 
 | `TRUST_PROXY` | `false` | `true` only behind your own reverse proxy: its `X-Request-Id` is then reused (if well formed) instead of a generated id. Every response echoes the id in `X-Request-Id`, and each HTTP request and WebSocket upgrade writes one access-log line (route pattern, status, duration; never raw paths or query strings) |
 | `METRICS_TOKEN` | unset | Enables `GET /api/metrics` (Prometheus text format) for requests with `Authorization: Bearer <token>`; at least 16 characters. Unset, or a missing or wrong token, returns 404. Labels never contain ids |
 | `MAX_FILE_TEXT_CHARS` | `1000000` | Largest file, in characters (UTF-16 code units). An edit that could exceed it is refused before it is applied: that tab becomes read-only and shows "Too large — not saved"; everyone else keeps editing. A warning appears at 90% |
+| `BACKUP_DIR` | `backups` | Where `npm run db:backup` writes dumps and where very large orphan reports are written |
 | `MAX_FILE_STATE_BYTES` | `8388608` (8 MiB) | Largest encoded document state; at most 12 MiB so a compacted file always fits in one MongoDB document. Files that were already larger stay readable and accept deletions, but refuse growth (they are never truncated) |
 
 ## Run
@@ -137,7 +138,31 @@ Tests use MongoDB 8.3 by default; docker compose runs MongoDB 7. To run the suit
 
 ### Database migrations
 
-Schema migrations (`server/migrations/`) run automatically at startup, **before** the server listens, and are recorded in the `schema_migrations` collection. If one fails, startup stops with a logged error. Operators can run them manually with `npm run db:migrate` (`node scripts/migrate.js --dry-run` lists pending migrations without applying them). There are no migrations yet; with none defined, startup does not wait for MongoDB.
+Schema migrations (`server/migrations/`) run automatically at startup, **before** the server listens, and are recorded in the `schema_migrations` collection. If one fails, startup stops with a logged error. Operators can run them manually with `npm run db:migrate` (`node scripts/migrate.js --dry-run` lists pending migrations without applying them). Because migrations exist, startup waits for MongoDB (up to 60 s) before listening.
+
+Migrations that change stored data (currently M-006, which marks orphaned history) **refuse to run without a backup newer than 24 hours**, so the server will not start on an existing database until you take one (`npm run db:backup`, or `node scripts/migrate.js --backup <path-to-your-own-dump>`). A database with no users and no files (a fresh install) is exempt.
+
+### Backup and restore
+
+Requires the [MongoDB Database Tools](https://www.mongodb.com/docs/database-tools/) (`mongodump`, `mongorestore`; or set `MONGODUMP_PATH` / `MONGORESTORE_PATH`).
+
+```bash
+npm run db:backup                      # mongodump --archive=backups/syncspace-<time>.gz --gzip, then records a backup marker
+# Restore: stop the app first; this REPLACES the database with the dump
+mongorestore --uri "$MONGODB_URI" --drop --archive=backups/syncspace-<time>.gz --gzip
+```
+
+The connection string is passed to the tools in a temporary file readable only by you, never on the command line. Dumps contain user data: `backups/` is git-ignored; store them like the database itself.
+
+### Orphaned history
+
+History rows whose file record is missing (left by Phase 1) are **marked, never deleted automatically**: migration M-006 and the lifecycle sweeper add `orphan: { detectedAt, runId }`, write a report to `migration_reports`, and expose `doc_updates_orphan_rows` in `/api/metrics`. Permanent cleanup is a separate, manual step that needs its own approval for each run:
+
+```bash
+node scripts/purge-orphaned-history.js --run <runId> --confirm <runId> [--dry-run]
+```
+
+It deletes only rows marked by that run whose file is still missing (rechecked at deletion time), requires a backup newer than 24 hours, and writes its own report.
 
 ### Continuous integration
 

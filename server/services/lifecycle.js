@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { restoredName } from '../../src/shared/names.js';
 import { HttpError } from '../lib/errors.js';
 import { defaultLogger } from '../lib/logger.js';
+import { withTransaction } from '../lib/transactions.js';
+import { countMarkedOrphanRows, detectAndMarkOrphans } from './orphans.js';
 
 // File deletion lifecycle (architecture §2.3, roadmap M2-T9):
 //
@@ -34,7 +36,7 @@ export function inactiveConflict(node) {
   return alreadyDeleted();
 }
 
-export function createLifecycle({ db, realtime, logger = defaultLogger, metrics }) {
+export function createLifecycle({ db, realtime, logger = defaultLogger, metrics, reportDir = 'backups' }) {
   // Deletions running in this process; the sweeper leaves them alone.
   const inProgress = new Set();
 
@@ -98,7 +100,10 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics 
       await fenceAndDrain(marked.concat(below), deletion);
     }
     const trashedAt = new Date();
-    const res = await db.files.updateMany({ deletionId: deletion.id, state: 'deleting' }, { $set: { state: 'trashed', trashedAt } });
+    // One transaction for the transition (M6 adds the activity entry inside it).
+    const res = await withTransaction(db, (session) =>
+      db.files.updateMany({ deletionId: deletion.id, state: 'deleting' }, { $set: { state: 'trashed', trashedAt } }, { session }),
+    );
     metrics?.lifecycleTransitions?.inc({ to: 'trashed' }, res.modifiedCount);
     realtime.treeChanged(deletion.workspaceId.toHexString());
     realtime.unfence(deletion.fenced, deletion.id);
@@ -205,14 +210,13 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics 
       if (!isRoot(node)) throw notTrashRoot();
       let parentId = node.originalParentId ?? null;
       if (parentId && !(await db.files.findOne({ _id: parentId, state: 'active' }, { projection: { _id: 1 } }))) parentId = null;
-      const session = db.client.startSession();
-      try {
+      {
         for (let attempt = 0; attempt < 100; attempt++) {
           const name = attempt === 0 ? node.name : restoredName(node.name, attempt);
           if (await db.files.findOne({ workspaceId: node.workspaceId, parentId, name, state: 'active' }, { projection: { _id: 1 } })) continue;
           let restored = 0;
           try {
-            await session.withTransaction(async () => {
+            await withTransaction(db, async (session) => {
               const root = await db.files.updateOne(
                 { _id: node._id, state: 'trashed', deletionId: node.deletionId },
                 { $set: { state: 'active', parentId, name, updatedAt: new Date() }, $unset: DELETION_FIELDS },
@@ -232,8 +236,6 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics 
           return { restored, name, parentId: parentId ? parentId.toHexString() : null };
         }
         throw new HttpError(409, 'conflict', 'Could not find a free name to restore this item.');
-      } finally {
-        await session.endSession();
       }
     },
 
@@ -273,7 +275,16 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics 
       await run(await db.files.distinct('deletionId', { state: 'purging' }), purgeDeletion, 'purged');
       const expiredBefore = new Date(now.getTime() - TRASH_RETENTION_MS);
       await run(await db.files.distinct('deletionId', { state: 'trashed', trashedAt: { $lte: expiredBefore } }), purgeDeletion, 'expired');
-      if (summary.resumed || summary.purged || summary.expired || summary.errors) logger.info?.('lifecycle.sweep', 'Lifecycle sweep finished', summary);
+      // Orphaned history (§9.6): keep detecting and MARKING; never delete.
+      try {
+        const orphans = await detectAndMarkOrphans(db, { migration: 'sweeper', reportDir, logger, now });
+        summary.orphanRowsMarked = orphans.rows;
+        metrics?.orphanRows?.set(await countMarkedOrphanRows(db));
+      } catch (err) {
+        summary.errors += 1;
+        logger.warn?.('lifecycle.sweep_failed', 'Orphan detection failed; it is retried on the next sweep', { step: 'orphans', err });
+      }
+      if (summary.resumed || summary.purged || summary.expired || summary.errors || summary.orphanRowsMarked) logger.info?.('lifecycle.sweep', 'Lifecycle sweep finished', summary);
       return summary;
     },
 
@@ -308,16 +319,9 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics 
    * every step is idempotent and the sweeper completes an interrupted purge.
    */
   async function purgeDeletion(deletionId) {
-    const session = db.client.startSession();
-    let moved = 0;
-    try {
-      await session.withTransaction(async () => {
-        const r = await db.files.updateMany({ deletionId, state: 'trashed' }, { $set: { state: 'purging', purgingAt: new Date() } }, { session });
-        moved = r.modifiedCount;
-      });
-    } finally {
-      await session.endSession();
-    }
+    const { modifiedCount: moved } = await withTransaction(db, (session) =>
+      db.files.updateMany({ deletionId, state: 'trashed' }, { $set: { state: 'purging', purgingAt: new Date() } }, { session }),
+    );
     if (moved) metrics?.lifecycleTransitions?.inc({ to: 'purging' }, moved);
     const nodes = await db.files.find({ deletionId, state: 'purging' }, { projection: { _id: 1 } }).toArray();
     if (!nodes.length) return { purged: [], historyRows: 0 };
