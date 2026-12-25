@@ -8,6 +8,7 @@ const { loadConfig } = await import('./server/config.js');
 const { connectDatabase } = await import('./server/db.js');
 const { createSyncSpaceServer } = await import('./server/create-server.js');
 const { createLogger } = await import('./server/lib/logger.js');
+const { runMigrations } = await import('./server/migrations/runner.js');
 const { default: next } = await import('next');
 
 let config;
@@ -27,6 +28,14 @@ const nextHandler = nextApp.getRequestHandler();
 const nextUpgradeHandler = typeof nextApp.getUpgradeHandler === 'function' ? nextApp.getUpgradeHandler() : undefined;
 
 const db = await connectDatabase(config.mongoUri, { logger });
+// Schema migrations run before the server listens; a failure stops startup (M1-T4).
+try {
+  await runMigrations(db, { logger });
+} catch (err) {
+  if (!err?.logged) logger.error('migration.failed', 'Migrations could not run; startup stopped', { err });
+  await db.close().catch(() => {});
+  process.exit(1);
+}
 const app = createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHandler, logger });
 
 app.server.listen(config.port, config.host, () => {

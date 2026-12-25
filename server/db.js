@@ -17,6 +17,7 @@ const COLLECTIONS = {
   memberships: 'memberships',
   files: 'files',
   docUpdates: 'doc_updates',
+  schemaMigrations: 'schema_migrations',
 };
 
 export async function connectDatabase(uri, { logger = defaultLogger, healthIntervalMs = 3000 } = {}) {

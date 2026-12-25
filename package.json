@@ -17,6 +17,7 @@
     "test:fetch-mongod": "node scripts/fetch-mongod.js",
     "db:up": "docker compose up -d mongo",
     "db:down": "docker compose down",
+    "db:migrate": "node scripts/migrate.js",
     "dev:add-member": "node scripts/add-member.js"
   },
   "dependencies": {

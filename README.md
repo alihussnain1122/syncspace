@@ -129,6 +129,10 @@ E2E_MONGODB_URI=mongodb://127.0.0.1:27017 E2E_CHANNEL=chrome npm run test:e2e   
 
 **Current verification status:** lint, production build and all 115 Vitest tests (76 unit/frontend + 39 integration against a real `mongod` via mongodb-memory-server) pass locally, and both Playwright specs (two-browser collaboration, responsive layout at 1440/1024/768/390 px) pass against the production build. Phase 1 results (including 3 of 3 dev-server E2E runs) are in [docs/PHASE_1_REPORT.md](docs/PHASE_1_REPORT.md). The Docker startup path (`npm run db:up`) has not been verified; only `docker compose config` was checked.
 
+### Database migrations
+
+Schema migrations (`server/migrations/`) run automatically at startup, **before** the server listens, and are recorded in the `schema_migrations` collection. If one fails, startup stops with a logged error. Operators can run them manually with `npm run db:migrate` (`node scripts/migrate.js --dry-run` lists pending migrations without applying them). There are no migrations yet; with none defined, startup does not wait for MongoDB.
+
 ### Continuous integration
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push to `main` and every pull request: lint, all Vitest suites, the production build, and the Playwright E2E against the production build (Chromium on Ubuntu). The dev-server E2E runs nightly and on demand (*Run workflow* in the Actions tab). No secrets are needed.
