@@ -4,6 +4,8 @@
 // other value is recorded as "other". Ids, names or paths can therefore never
 // become label values, and label cardinality stays bounded.
 
+import { DIRECTIVES } from '../http/csp.js';
+
 const DEFAULT_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
 
 function escapeHelp(s) {
@@ -133,6 +135,7 @@ export function createAppMetrics({ rooms = () => [] } = {}) {
     persistFlush: registry.counter('persist_flush_total', 'Document update flushes to MongoDB by outcome.', { result }),
     persistFlushSeconds: registry.histogram('persist_flush_seconds', 'Duration of document update flushes.', {}),
     persistCompaction: registry.counter('persist_compaction_total', 'Document history compactions by outcome.', { result }),
+    cspReports: registry.counter('csp_reports_total', 'CSP report-only violations received, by directive.', { directive: DIRECTIVES }),
   };
 }
 

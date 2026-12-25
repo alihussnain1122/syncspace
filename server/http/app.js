@@ -5,12 +5,13 @@ import { HttpError } from '../lib/errors.js';
 import { defaultLogger } from '../lib/logger.js';
 import { createRateLimiter, parseCookies, serializeCookie } from '../lib/http-utils.js';
 import { publicUser } from '../services/auth.js';
+import { API_POLICY, CSP_HEADER, createCspReportRouter, createCspReportStore } from './csp.js';
 
 /**
  * REST API mounted at /api. All handlers derive the acting user from the
  * session cookie; user/workspace ids in bodies are never trusted for authz.
  */
-export function createApiApp({ db, config, auth, workspaces, logger = defaultLogger, metrics }) {
+export function createApiApp({ db, config, auth, workspaces, logger = defaultLogger, metrics, cspReports = createCspReportStore() }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', false);
@@ -23,9 +24,13 @@ export function createApiApp({ db, config, auth, workspaces, logger = defaultLog
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'same-origin',
       'X-Frame-Options': 'DENY',
+      [CSP_HEADER]: API_POLICY,
     });
     next();
   });
+
+  // Before the JSON-only CSRF middleware: browsers post `application/csp-report`.
+  app.use(createCspReportRouter({ config, store: cspReports, metrics, logger }));
 
   // CSRF defence: state-changing requests must come from our own origin and
   // carry JSON (cookies are SameSite=Lax as a second layer).

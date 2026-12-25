@@ -2,6 +2,7 @@ import http from 'node:http';
 import { COLLAB_PATH } from '../src/shared/protocol.js';
 import { createCollabServer } from './collab/server.js';
 import { createApiApp } from './http/app.js';
+import { CSP_HEADER, createCspReportStore, pagePolicy } from './http/csp.js';
 import { trackHttpRequest, trackUpgrade } from './http/request-log.js';
 import { defaultLogger } from './lib/logger.js';
 import { createAppMetrics, upgradeResult } from './lib/metrics.js';
@@ -29,13 +30,16 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
   collab = createCollabServer({ db, auth, config, logger, metrics });
   realtimeRef.current = collab.realtime;
 
-  const api = createApiApp({ db, config, auth, workspaces, logger, metrics });
+  const cspReports = createCspReportStore();
+  const api = createApiApp({ db, config, auth, workspaces, logger, metrics, cspReports });
+  const pageCsp = pagePolicy({ production: config.production });
 
   const tracking = { logger, trustProxy: config.trustProxy === true };
 
   const server = http.createServer((req, res) => {
     trackHttpRequest(req, res, tracking);
     if (req.url === '/api' || req.url.startsWith('/api/')) return api(req, res);
+    res.setHeader(CSP_HEADER, pageCsp);
     if (nextHandler) return nextHandler(req, res);
     res.statusCode = 404;
     res.end('Not found');
@@ -65,6 +69,7 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
     server,
     collab,
     metrics,
+    cspReports,
     auth,
     workspaces,
     async close() {
