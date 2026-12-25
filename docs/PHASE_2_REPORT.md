@@ -331,3 +331,29 @@ The expected text is `""`; Yjs gives `"bcd"`. With untracked text `base` in fron
 - The production bundles contain the patched loop.
 
 **Removing the patch:** when a Yjs release contains the fix, upgrade, delete the patch file, and keep `tests/unit/yjs-undo-patch.test.js` and the property test; the version check in the test will flag the upgrade.
+
+## M3-T4, M3-T6: undo entry points routed, tab lifecycle
+
+**T4 (`src/lib/monaco/undoRouting.js`).** The M3-T1 design, with public API only:
+- `monaco.editor.addCommand` replaces the global `undo`/`redo` commands. That covers Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y and `editor.trigger`.
+- With editor text focus the request goes to the active file's `SessionUndo`. Anywhere else (find box, palette input) it calls `document.execCommand`, so those inputs keep their own undo.
+- Read-only is checked in the handler on every request.
+- A capture-phase `beforeinput` listener cancels and routes `historyUndo`/`historyRedo`. It is on the editor's container: `getDomNode()` is `null` until a model is set.
+- The override is registered once per page and never disposed, because disposing it would restore Monaco's handler. Unmounting the editor removes the listener and the editor reference.
+- A test hook (`src/lib/monaco/e2eHook.js`) publishes the editor only when a Playwright init script sets a flag.
+
+**T6.** History lives in the session, so it survives tab switches. Closing a tab destroys the session, and `SessionUndo.destroy()` now also clears the stacks. Reopening starts with an empty history.
+
+**Tests.**
+- `tests/unit/undo-routing.test.js` (9): focus, read-only, `beforeinput`, disposal, remount.
+- `tests/integration/undo-lifecycle.test.js` (2): real server and `FileSession`; tab switch, close, reopen, the other user's text intact.
+- `tests/e2e/undo.spec.js` (11, production build, Alice and Bob in separate contexts, plus Alice with a macOS user agent):
+  - each entry point (Ctrl+Z with Ctrl+Shift+Z, Ctrl+Z with Ctrl+Y, `editor.trigger`, `beforeinput`, Cmd+Z with Cmd+Shift+Z): Alice edits, Bob edits, Alice undoes and redoes, Bob's text survives in both editors and they converge;
+  - `execCommand` undo/redo leaves the document alone;
+  - find box and palette keep their own undo, and the palette offers no text undo;
+  - tab switch and close/reopen;
+  - a read-only (too large) tab, where no entry point changes the text.
+
+  Every test asserts that no model change ever carried Monaco's `isUndoing`/`isRedoing` flag. With routing disabled, the spec fails on that check.
+
+**Limitation:** CI runs Chromium only. Real Safari and Firefox (their native undo events, the macOS Edit menu) and touch devices still need the manual check listed in M3-T1.

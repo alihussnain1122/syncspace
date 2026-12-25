@@ -204,6 +204,9 @@ export class SessionUndo {
     if (this.destroyed) return;
     this.detach();
     this.destroyed = true;
+    // Tab closed (M3-T6): drop the history (local bookkeeping only, no document
+    // change), then the manager's document listeners.
+    this.manager.clear();
     this.manager.destroy();
   }
 }

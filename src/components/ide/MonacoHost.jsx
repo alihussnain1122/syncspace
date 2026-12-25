@@ -4,7 +4,9 @@ import { useEffect, useRef } from 'react';
 import { MonacoBinding } from 'y-monaco';
 import { anchorLocalCursor } from '../../lib/monaco/anchorCursor';
 import { configureMonaco, monaco } from '../../lib/monaco/setup';
+import { exposeEditorForE2E } from '../../lib/monaco/e2eHook';
 import { monacoUndoAdapter } from '../../lib/monaco/undoAdapter';
+import { routeEditorUndo } from '../../lib/monaco/undoRouting';
 import { languageForFile } from '../../shared/languages.js';
 
 /**
@@ -19,10 +21,14 @@ export default function MonacoHost({ openFiles, activeFile, session, readOnly, o
   const viewStatesRef = useRef(new Map());
   const commandsRef = useRef(commands);
   const onCursorRef = useRef(onCursor);
+  const sessionRef = useRef(session);
+  const readOnlyRef = useRef(readOnly);
 
   useEffect(() => {
     commandsRef.current = commands;
     onCursorRef.current = onCursor;
+    sessionRef.current = session;
+    readOnlyRef.current = readOnly;
   });
 
   useEffect(() => {
@@ -64,8 +70,17 @@ export default function MonacoHost({ openFiles, activeFile, session, readOnly, o
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.KeyB, () => commandsRef.current?.toggleSidebar());
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.KeyS, () => commandsRef.current?.save());
     editor.addCommand(KeyMod.Alt | KeyCode.KeyW, () => commandsRef.current?.closeTab());
+    // M3-T4: every undo/redo entry point goes to the active file's session
+    // UndoManager; Monaco's own history is never used.
+    const unrouteUndo = routeEditorUndo(monaco, editor, {
+      getUndo: () => sessionRef.current?.undo ?? null,
+      isReadOnly: () => !!readOnlyRef.current || !sessionRef.current || sessionRef.current.isReadOnly(),
+    });
+    const unexpose = exposeEditorForE2E(editor, monaco);
 
     return () => {
+      unexpose();
+      unrouteUndo();
       sub.dispose();
       editor.dispose();
       for (const m of models.values()) m.dispose();
@@ -118,7 +133,7 @@ export default function MonacoHost({ openFiles, activeFile, session, readOnly, o
     const binding = new MonacoBinding(session.ytext, model, new Set([editor]), session.awareness);
     const unanchor = anchorLocalCursor(editor, model, session.ytext);
     // M3: this binding is the session UndoManager's only tracked origin while the
-    // file is shown. (Undo entry points are routed to it in M3-T4.)
+    // file is shown; undo entry points reach it through routeEditorUndo.
     const detachUndo = session.undo.attach(monacoUndoAdapter(editor, model, binding));
     const compositionStart = editor.onDidCompositionStart(() => session.undo.beginComposition());
     const compositionEnd = editor.onDidCompositionEnd(() => session.undo.endComposition());
