@@ -218,3 +218,64 @@ CI downloads the pinned Linux tools (`ubuntu2404-x86_64-100.13.0`), checks the p
 **Orphaned history (M2-T15).** M-006 and the sweeper find `doc_updates` rows whose `fileId` has no file record and mark them `orphan: { detectedAt, runId }` (re-checking each file right before marking). Each run that marks something writes `migration_reports` `{ _id: runId, migration, createdAt, summary: { orphanFileIds, rows, bytes }, details: [{ fileId, rowIds, rows, bytes, firstCreatedAt, lastCreatedAt }] }`. Reports above 4 MB go to a JSON file in `BACKUP_DIR` with the path recorded. The `doc_updates_orphan_rows` gauge shows the marked total. Fixture test: all 4 orphan rows marked, report counts equal the marked rows, every row's `_id`, `fileId`, bytes and `createdAt` unchanged, a second run marks nothing and writes no report, and restoring a file record makes its history load again.
 
 **Explicit purge (M2-T16).** `scripts/purge-orphaned-history.js --run <id> --confirm <id> [--dry-run]` refuses (exit 2) unless the confirmation repeats the run id, the run's report exists and a backup is newer than 24 hours. It deletes only rows marked with that run id whose file is still missing (rechecked per file), skips files whose record reappeared, and writes its own report. A code-search test (comments excluded) shows no module, script or npm script other than the purge script references it. **No purge has been run; each run needs a separate approval (Q12).**
+
+## M3-T1: undo entry points spike (Q3, Q4)
+
+**Setup (2026-12-26).** Disposable page, not committed: Monaco 0.58.0, y-monaco 0.1.6 and Yjs 13.6 from the project's `node_modules` (same `editor.api.js` alias as `next.config.mjs`), one editor bound to a `Y.Text` that syncs with a second `Y.Doc` standing in for a remote user, and a `Y.UndoManager` tracking the binding (`captureTimeout: 500`). Driven by Playwright in Chrome (headless), once with the default user agent (Windows) and once with a macOS user agent, which switches Monaco's keybindings to Cmd. Any change that reached Monaco's own history is detected with the public `isUndoing`/`isRedoing` flags on `onDidChangeContent`. Only public Monaco API was used.
+
+### Q3: entry points
+
+| Entry point | Reaches Monaco's undo today? | Interception (public API) | Test approach |
+| --- | --- | --- | --- |
+| Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y (Windows, Linux) | **Yes** | Global command override (below) | E2E with real key presses |
+| Cmd+Z, Cmd+Shift+Z (macOS; Ctrl+Y is not bound there) | **Yes** (macOS user agent) | Same override | E2E with a macOS user agent and Meta key presses |
+| `editor.trigger(source, 'undo' \| 'redo')`, any source | **Yes** | Same override (per-editor `editor.addCommand` keybindings do **not** catch it) | E2E calling `editor.trigger` |
+| `editor.getAction('undo')` | No such action | n/a | Unit check that it stays absent |
+| F1 command palette | **No**: only "Cursor Undo/Redo" (selection history, not text) | None needed | E2E: palette shows no text undo |
+| Context menu | **No**: Change All Occurrences, Cut, Copy, Paste, Command Palette | None needed | E2E: menu shows no Undo/Redo |
+| Native `beforeinput` `historyUndo`/`historyRedo` (OS Edit menu, touch gestures, other browsers) | **No**: Monaco has no handler, so these would do nothing | `beforeinput` listener (capture phase) on the editor's DOM node; `preventDefault` and route | E2E dispatching the event |
+| `document.execCommand('undo')`, Chrome's own editing command (what the macOS Edit menu sends; CDP `commands: ['undo']`) | **No**: no event and no change, because Monaco rewrites its hidden textarea in code, so Chromium's native history for it is always empty | Covered by the `beforeinput` listener if a browser does fire it | E2E: no document change |
+| Ctrl+Z inside Monaco's find box or palette input | No (native input undo) | Must **not** be routed | E2E: input undoes its own text, document unchanged |
+
+**Today's behaviour shows the problem.** Ctrl+Z reverted the local user's word through Monaco's history, and the binding then sent that revert into Yjs as an ordinary local edit, which the UndoManager recorded as a new entry.
+
+**Interception that passed every case on both platforms:**
+1. `monaco.editor.addCommand({ id: 'undo' | 'redo', run })` replaces the global commands. It catches all default keybindings and `editor.trigger`.
+2. The handler acts only when `editor.hasTextFocus()`. Otherwise it calls `document.execCommand('undo' | 'redo')`, Monaco's own fallback. Without this check, Ctrl+Z typed in the find box undid **the document** and native undo in the input stopped working; with it, both inputs behave as before.
+3. A capture-phase `beforeinput` listener on `editor.getDomNode()` handles `historyUndo`/`historyRedo`.
+
+Results with all three: after a remote user inserted text, Ctrl/Cmd+Z, Ctrl+Y, Ctrl/Cmd+Shift+Z, `editor.trigger` and `historyUndo` each removed only the local text, the remote text survived, nothing reached Monaco's history, and the find box and palette input kept their own undo.
+
+**Constraints for T4, found in the spike:**
+- The override bypasses Monaco's read-only protection (with `readOnly: true`, Ctrl+Z still undid the text), so the handler must do nothing while the session is read-only (not synced, too large, fatal, later viewers).
+- Disposing the override restores Monaco's default handler, so it must stay registered for the editor's lifetime and be disposed only on unmount.
+- The override is global (one editor per page in SyncSpace); it dispatches to the active session.
+- `editor.trigger` without editor focus falls through to native undo and leaves the document alone, so app code must call the session's undo directly rather than `editor.trigger`.
+
+### Q4: can Monaco's own history be kept empty with public API?
+
+**No.**
+- `pushStackElement`/`popStackElement` only move stop points.
+- `applyEdits` (used by y-monaco for remote changes) leaves the history alone, but local typing always records.
+- `setValue` clears the history, but on a bound model it emits a whole-document change that the binding would turn into a full Y.Text replacement, which is prohibited. It is safe only on an unbound model.
+- There is no option to disable recording.
+
+**Decided fallback applies (D2-14, Q4 default).** Monaco's history is made unreachable by the interception above. It is released when the tab closes: `MonacoHost` disposes the model, and a new model starts with an empty history. Measured growth for 3,000 recorded local edits was about 3.6 MiB of heap, and that includes the Y.Doc and UndoManager structures, so it is an upper bound for Monaco's share. No private Monaco internals are needed.
+
+### Event ordering (input for T5)
+
+Undo after a remote insert ran in this order:
+1. y-monaco applies the change to the model.
+2. y-monaco restores its saved pre-undo selection (`setSelection`, source `api`).
+3. The Yjs transaction (origin: the UndoManager) ends.
+4. `stack-item-popped` fires **last**.
+
+So T5's restore, in the `stack-item-popped` handler, has the final word. Undo transactions are local, so `anchorLocalCursor` (remote only) does not interfere.
+
+### IME composition and multi-cursor
+
+- **Composition:** a composition (7 binding transactions, 40–400 ms apart) became one UndoManager entry, and one undo removed it entirely.
+- **Slow composition:** with gaps over 500 ms (`captureTimeout`), every intermediate state became its own entry, so undo stepped back through `かん`, `かn`, `ka`, `k`. **Input for T2:** stop capturing at composition start and keep the composition one entry until it ends (Monaco's public `onDidCompositionStart`/`onDidCompositionEnd`), with a test.
+- **Multi-cursor:** one keystroke with three cursors is one Monaco change with three edits, one Yjs transaction and one undo entry; undo reverts all three. Afterwards only one cursor is left, so **T5 must save and restore every selection**, not only the primary one.
+
+**Not covered by the spike:** real Safari/Firefox and touch devices (only Chromium is installed; CI also runs Chromium). The `beforeinput` listener covers their native undo events by design; a manual check on another browser is listed for M3 completion.
