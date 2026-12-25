@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Avatar, cx, Logo } from '../ui/primitives';
-import { IconSidebar, IconUsers } from '../ui/icons';
+import { IconSidebar, IconTrash, IconUsers } from '../ui/icons';
 import { StatusIndicator } from './StatusIndicator';
 
 // Up to 5 avatars (3 on small screens) plus a "+n" count. The label always
@@ -93,7 +93,7 @@ function UserMenu({ user, onLogout }) {
   );
 }
 
-export default function TopBar({ workspace, user, onlineUsers, status, sidebarOpen, onToggleSidebar, onOpenMembers, onLogout }) {
+export default function TopBar({ workspace, user, onlineUsers, status, sidebarOpen, onToggleSidebar, onOpenMembers, onOpenTrash, onLogout }) {
   return (
     <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-panel px-2 sm:gap-3 sm:px-3">
       <button
@@ -119,6 +119,17 @@ export default function TopBar({ workspace, user, onlineUsers, status, sidebarOp
         <StatusIndicator status={status} compact />
         <span className="hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
         <PresenceStack users={onlineUsers} />
+        {onOpenTrash && (
+          <button
+            type="button"
+            onClick={onOpenTrash}
+            title="Trash"
+            className="flex h-7 shrink-0 items-center gap-1.5 rounded px-1.5 text-xs font-medium text-muted hover:bg-hover hover:text-fg sm:px-2"
+          >
+            <IconTrash width={14} height={14} aria-hidden="true" />
+            <span className="sr-only sm:not-sr-only">Trash</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onOpenMembers}

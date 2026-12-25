@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { restoredName } from '../../src/shared/names.js';
 import { HttpError } from '../lib/errors.js';
 import { defaultLogger } from '../lib/logger.js';
 
 // File deletion lifecycle (architecture §2.3, roadmap M2-T9):
 //
 //   active ──delete──► deleting ──rooms drained──► trashed
+//
+//   trashed ──restore──► active          trashed ──purge──► purging ──► removed
 //
 // Every transition is a conditional update on the expected state (and the
 // deletionId), so concurrent operations have exactly one winner. Correctness
@@ -13,6 +16,15 @@ import { defaultLogger } from '../lib/logger.js';
 
 export const deletionInProgress = () => new HttpError(409, 'deletion_in_progress', 'This item is being deleted.');
 export const alreadyDeleted = () => new HttpError(409, 'already_deleted', 'This item has already been deleted.');
+export const notInTrash = () => new HttpError(409, 'not_in_trash', 'This item is not in the trash.');
+export const notTrashRoot = () => new HttpError(409, 'not_trash_root', 'Restore or delete the folder this item was deleted with.');
+export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60_000; // D2-7
+export const STUCK_DELETING_MS = 2 * 60_000;
+export const SWEEP_INTERVAL_MS = 10 * 60_000;
+// Fields set by the deletion and removed again by restore.
+const DELETION_FIELDS = { deletionId: '', trashRootId: '', deletedBy: '', deletingAt: '', trashedAt: '', originalParentId: '' };
+const isRoot = (node) => Boolean(node.trashRootId && node.trashRootId.equals(node._id));
+
 const drainUnavailable = () =>
   new HttpError(503, 'database_unavailable', 'The deletion is waiting for the database; it will finish automatically.');
 
@@ -23,6 +35,9 @@ export function inactiveConflict(node) {
 }
 
 export function createLifecycle({ db, realtime, logger = defaultLogger, metrics }) {
+  // Deletions running in this process; the sweeper leaves them alone.
+  const inProgress = new Set();
+
   /** Marks active nodes in `ids` as deleting for this deletion; returns the ids it marked. */
   async function markDeleting(ids, deletion) {
     if (!ids.length) return [];
@@ -91,7 +106,7 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics 
     return ids.map((n) => n._id.toHexString());
   }
 
-  return {
+  const api = {
     /**
      * Moves a node (and its subtree) to the trash. The caller has checked access
      * and loaded `node` in any lifecycle state.
@@ -121,25 +136,197 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics 
         throw inactiveConflict(current);
       }
       metrics?.lifecycleTransitions?.inc({ to: 'deleting' });
-      // Step 3: mark the subtree. Step 4–5: fence and drain everything marked.
-      const below = node.type === 'folder' ? await markSubtree([node._id], deletion) : [];
-      await fenceAndDrain([node._id, ...below], deletion);
-      const deleted = await finishDeletion(deletion);
-      logger.info?.('lifecycle.trashed', 'Moved to trash', { deletionId: deletion.id, nodes: deleted.length });
-      return { trashed: true, deletionId: deletion.id, deleted };
+      inProgress.add(deletion.id);
+      try {
+        // Step 3: mark the subtree. Step 4–5: fence and drain everything marked.
+        const below = node.type === 'folder' ? await markSubtree([node._id], deletion) : [];
+        await fenceAndDrain([node._id, ...below], deletion);
+        const deleted = await finishDeletion(deletion);
+        logger.info?.('lifecycle.trashed', 'Moved to trash', { deletionId: deletion.id, nodes: deleted.length });
+        return { trashed: true, deletionId: deletion.id, deleted };
+      } finally {
+        inProgress.delete(deletion.id);
+      }
     },
 
     /** Used by the sweeper and startup recovery (M2-T12) to finish a stuck deletion. */
     async resumeDeletion(deletionId) {
-      const root = await db.files.findOne({ deletionId, trashRootId: { $exists: true }, originalParentId: { $exists: true } });
-      if (!root) return [];
-      const deletion = { id: deletionId, rootId: root.trashRootId, userId: root.deletedBy, at: root.deletingAt, workspaceId: root.workspaceId, fenced: [] };
-      const nodes = await db.files.find({ deletionId, state: 'deleting' }, { projection: { _id: 1 } }).toArray();
-      await fenceAndDrain(
-        nodes.map((n) => n._id),
-        deletion,
-      );
-      return finishDeletion(deletion);
+      if (inProgress.has(deletionId)) return null;
+      const any = await db.files.findOne({ deletionId });
+      if (!any) return [];
+      const deletion = { id: deletionId, rootId: any.trashRootId, userId: any.deletedBy, at: any.deletingAt, workspaceId: any.workspaceId, fenced: [] };
+      inProgress.add(deletionId);
+      try {
+        const nodes = await db.files.find({ deletionId, state: 'deleting' }, { projection: { _id: 1 } }).toArray();
+        await fenceAndDrain(
+          nodes.map((n) => n._id),
+          deletion,
+        );
+        return await finishDeletion(deletion);
+      } finally {
+        inProgress.delete(deletionId);
+      }
+    },
+
+    /** Trashed roots of a workspace, newest first (M2-T10). */
+    async listTrash(workspaceId) {
+      const roots = await db.files
+        .find({ workspaceId, state: 'trashed', $expr: { $eq: ['$_id', '$trashRootId'] } })
+        .sort({ trashedAt: -1 })
+        .limit(500)
+        .toArray();
+      if (!roots.length) return [];
+      const counts = await db.files
+        .aggregate([{ $match: { deletionId: { $in: roots.map((r) => r.deletionId) }, state: 'trashed' } }, { $group: { _id: '$deletionId', n: { $sum: 1 } } }])
+        .toArray();
+      const countBy = new Map(counts.map((c) => [c._id, c.n]));
+      const users = await db.users.find({ _id: { $in: roots.map((r) => r.deletedBy).filter(Boolean) } }, { projection: { name: 1 } }).toArray();
+      const nameBy = new Map(users.map((u) => [u._id.toHexString(), u.name]));
+      return roots.map((r) => ({
+        id: r._id.toHexString(),
+        name: r.name,
+        type: r.type,
+        trashedAt: r.trashedAt,
+        purgeAfter: new Date(r.trashedAt.getTime() + TRASH_RETENTION_MS),
+        items: countBy.get(r.deletionId) ?? 1,
+        deletedBy: r.deletedBy ? { id: r.deletedBy.toHexString(), name: nameBy.get(r.deletedBy.toHexString()) ?? null } : null,
+      }));
+    },
+
+    /**
+     * trashed → active for every node of the root's deletion, in one transaction
+     * (no in-memory side effects, D2-1). Back to the original parent if it is still
+     * active, otherwise the workspace root; a name clash with an active sibling
+     * becomes "name (restored)", "name (restored 2)", ...
+     */
+    async restore(node) {
+      if (node.state === 'deleting') throw deletionInProgress();
+      if (node.state !== 'trashed') throw notInTrash();
+      if (!isRoot(node)) throw notTrashRoot();
+      let parentId = node.originalParentId ?? null;
+      if (parentId && !(await db.files.findOne({ _id: parentId, state: 'active' }, { projection: { _id: 1 } }))) parentId = null;
+      const session = db.client.startSession();
+      try {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const name = attempt === 0 ? node.name : restoredName(node.name, attempt);
+          if (await db.files.findOne({ workspaceId: node.workspaceId, parentId, name, state: 'active' }, { projection: { _id: 1 } })) continue;
+          let restored = 0;
+          try {
+            await session.withTransaction(async () => {
+              const root = await db.files.updateOne(
+                { _id: node._id, state: 'trashed', deletionId: node.deletionId },
+                { $set: { state: 'active', parentId, name, updatedAt: new Date() }, $unset: DELETION_FIELDS },
+                { session },
+              );
+              if (!root.matchedCount) throw notInTrash();
+              const rest = await db.files.updateMany({ deletionId: node.deletionId, state: 'trashed' }, { $set: { state: 'active' }, $unset: DELETION_FIELDS }, { session });
+              restored = 1 + rest.modifiedCount;
+            });
+          } catch (err) {
+            if (err?.code === 11000) continue; // a sibling with this name appeared meanwhile: next suffix
+            throw err;
+          }
+          metrics?.lifecycleTransitions?.inc({ to: 'active' }, restored);
+          realtime.treeChanged(node.workspaceId.toHexString());
+          logger.info?.('lifecycle.restored', 'Restored from trash', { deletionId: node.deletionId, nodes: restored, renamed: attempt > 0 });
+          return { restored, name, parentId: parentId ? parentId.toHexString() : null };
+        }
+        throw new HttpError(409, 'conflict', 'Could not find a free name to restore this item.');
+      } finally {
+        await session.endSession();
+      }
+    },
+
+    /** Owner's "delete forever" for a trashed root (M2-T11). */
+    async purge(node) {
+      if (node.state === 'deleting') throw deletionInProgress();
+      if (node.state !== 'trashed' && node.state !== 'purging') throw notInTrash();
+      if (!isRoot(node)) throw notTrashRoot();
+      const result = await purgeDeletion(node.deletionId);
+      // A restore committed after the node was read: nothing was purged.
+      if (!result.purged.length) throw notInTrash();
+      return result;
+    },
+
+    purgeDeletion,
+
+    /**
+     * Lifecycle sweeper (architecture §2.3): finish deletions stuck in `deleting`
+     * (older than 2 minutes, or any at startup), finish `purging`, and purge trash
+     * older than 30 days. Each step is idempotent; errors are logged, not thrown.
+     */
+    async sweep({ now = new Date(), startup = false } = {}) {
+      const summary = { resumed: 0, purged: 0, expired: 0, errors: 0 };
+      const run = async (ids, fn, key) => {
+        for (const id of ids) {
+          try {
+            const r = await fn(id);
+            if (r !== null) summary[key] += 1;
+          } catch (err) {
+            summary.errors += 1;
+            logger.warn?.('lifecycle.sweep_failed', 'Sweeper step failed; it is retried on the next sweep', { deletionId: id, step: key, err });
+          }
+        }
+      };
+      const stuckBefore = startup ? now : new Date(now.getTime() - STUCK_DELETING_MS);
+      await run(await db.files.distinct('deletionId', { state: 'deleting', deletingAt: { $lte: stuckBefore } }), (id) => api.resumeDeletion(id), 'resumed');
+      await run(await db.files.distinct('deletionId', { state: 'purging' }), purgeDeletion, 'purged');
+      const expiredBefore = new Date(now.getTime() - TRASH_RETENTION_MS);
+      await run(await db.files.distinct('deletionId', { state: 'trashed', trashedAt: { $lte: expiredBefore } }), purgeDeletion, 'expired');
+      if (summary.resumed || summary.purged || summary.expired || summary.errors) logger.info?.('lifecycle.sweep', 'Lifecycle sweep finished', summary);
+      return summary;
+    },
+
+    /** Runs the sweep now (startup recovery, M2-T12) and then every 10 minutes. */
+    startSweeper({ intervalMs = SWEEP_INTERVAL_MS } = {}) {
+      let running = null;
+      const tick = (startup) => {
+        if (running) return running;
+        running = api.sweep({ startup })
+          .catch((err) => logger.warn?.('lifecycle.sweep_failed', 'Lifecycle sweep failed', { err }))
+          .finally(() => (running = null));
+        return running;
+      };
+      const first = tick(true);
+      const timer = setInterval(() => tick(false), intervalMs);
+      timer.unref?.();
+      return {
+        firstRun: first,
+        async stop() {
+          clearInterval(timer);
+          await running;
+        },
+      };
     },
   };
+  return api;
+
+  /**
+   * Purge (architecture §2.3): trashed → purging (one transaction for the whole
+   * deletion), then history, search entries and file records, in that order.
+   * History goes before the record, so a crash never leaves orphaned history;
+   * every step is idempotent and the sweeper completes an interrupted purge.
+   */
+  async function purgeDeletion(deletionId) {
+    const session = db.client.startSession();
+    let moved = 0;
+    try {
+      await session.withTransaction(async () => {
+        const r = await db.files.updateMany({ deletionId, state: 'trashed' }, { $set: { state: 'purging', purgingAt: new Date() } }, { session });
+        moved = r.modifiedCount;
+      });
+    } finally {
+      await session.endSession();
+    }
+    if (moved) metrics?.lifecycleTransitions?.inc({ to: 'purging' }, moved);
+    const nodes = await db.files.find({ deletionId, state: 'purging' }, { projection: { _id: 1 } }).toArray();
+    if (!nodes.length) return { purged: [], historyRows: 0 };
+    const ids = nodes.map((n) => n._id);
+    const history = await db.docUpdates.deleteMany({ fileId: { $in: ids } });
+    await db.searchIndex.deleteMany({ _id: { $in: ids } });
+    const removed = await db.files.deleteMany({ _id: { $in: ids }, state: 'purging' });
+    metrics?.lifecycleTransitions?.inc({ to: 'removed' }, removed.deletedCount);
+    logger.info?.('lifecycle.purged', 'Purged from trash', { deletionId, nodes: removed.deletedCount, historyRows: history.deletedCount });
+    return { purged: ids.map((id) => id.toHexString()), historyRows: history.deletedCount };
+  }
 }

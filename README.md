@@ -197,6 +197,7 @@ changes.
 - Every API call and every WebSocket upgrade checks the session and workspace membership on the server. Room names are only lookup keys.
 - Removing a member, deleting a file, or logging out disconnects the affected live sockets immediately.
 - Deleting a file or folder moves it to the trash (Phase 2). Before the rooms close, new connections are fenced, further edits are dropped, and edits already accepted are flushed, so nothing acknowledged is lost. Concurrent deletes, renames and creates inside a folder being deleted are resolved by conditional updates: the loser gets `409`.
+- **Trash:** members restore items from **Trash** in the top bar (a clashing name becomes `name (restored)`). Only the owner can delete items forever. Trash older than 30 days is purged automatically by a sweeper that also finishes any deletion or purge interrupted by a crash.
 - Each user's name and color in presence come from the server, so they can't be spoofed.
 - Self-registration is off by default in production (`ALLOW_REGISTRATION`), enforced by the API.
 - Login and registration are rate limited, and request bodies are size limited. Error responses never include stack traces or database details.

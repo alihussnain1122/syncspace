@@ -45,6 +45,8 @@ const COLLECTIONS = {
   files: 'files',
   docUpdates: 'doc_updates',
   schemaMigrations: 'schema_migrations',
+  // Created by M5 (search); purge already removes a purged file's entries (M2-T11).
+  searchIndex: 'search_index',
 };
 
 /**

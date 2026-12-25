@@ -157,6 +157,19 @@ export function createApiApp({ db, config, auth, workspaces, logger = defaultLog
     res.json(await workspaces.deleteNode(req.user._id, req.params.fileId));
   }));
 
+  // --- trash (M2-T10, M2-T11) ----------------------------------------------
+  app.get('/api/workspaces/:workspaceId/trash', requireAuth, wrap(async (req, res) => {
+    res.json({ items: await workspaces.listTrash(req.user._id, req.params.workspaceId) });
+  }));
+
+  app.post('/api/files/:fileId/restore', requireAuth, wrap(async (req, res) => {
+    res.json(await workspaces.restoreNode(req.user._id, req.params.fileId));
+  }));
+
+  app.delete('/api/files/:fileId/purge', requireAuth, wrap(async (req, res) => {
+    res.json(await workspaces.purgeNode(req.user._id, req.params.fileId));
+  }));
+
   // Opt-in Prometheus metrics (M1-T5). Without METRICS_TOKEN, or with a wrong
   // or missing bearer token, the route is indistinguishable from an unknown one.
   const metricsDigest = config.metricsToken ? createHash('sha256').update(config.metricsToken).digest() : null;

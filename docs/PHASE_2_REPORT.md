@@ -166,3 +166,15 @@ Every row gave the same result on 7.0.41 and on 8.3.16.
 **Race results.** Eight rounds of a folder delete racing eight creates inside it left no active orphan (every child that exists carries the deletion's id). Five rounds of two concurrent deletes: exactly one 200 and one 409. Six rounds of rename racing delete: either the delete won and the rename got 409 and changed nothing, or the rename finished first and the delete then trashed the renamed node. Both serial orders are consistent; a rename never applies to a node that is being or has been deleted.
 
 **Interpretation.** "Concurrent rename or delete of the same node → exactly one winner" is implemented as: once a node has left `active`, every rename, delete or create-inside gets 409 (`deletion_in_progress` or `already_deleted`). A rename that completes before the delete's CAS is not a conflict; it is an earlier, separate operation.
+
+## M2-T10 to M2-T12: restore, purge, sweeper, startup recovery
+
+**Restore (M2-T10).** One transaction moves every node of the deletion `trashed → active` and removes the deletion fields; the root goes back to its original parent if that parent is still active, otherwise to the workspace root. A clash with an active sibling becomes `name (restored)`, `name (restored 2)`, … (shortened to stay within 120 characters); a duplicate-key error from a concurrent create moves on to the next suffix. Non-root nodes are refused (`409 not_trash_root`), a second concurrent restore gets `409 not_in_trash`. The trash dialog (top bar, all members) lists roots with item count, who deleted them and the automatic purge date; editors restore, the owner can also "Delete forever" after a confirmation.
+
+**Purge and sweeper (M2-T11).** Owner only, via the new `server/services/permissions.js` (§5.2 table; M4 adds viewers). Step 1 (`trashed → purging`) is one transaction for the whole deletion, so a concurrent restore and purge serialize. Then history, `search_index` entries (collection reserved for M5) and records, in that order. The sweeper runs at startup and every 10 minutes: it finishes interrupted purges and purges trash whose `trashedAt` is more than 30 days old.
+
+**Startup recovery (M2-T12).** At startup there is no in-memory deletion, so every `deleting` deletion is resumed (fence, drain, re-sweep for late children, `trashed`). A normal sweep resumes only deletions older than 2 minutes that are not running in this process.
+
+**Bug found and fixed during testing.** Under full-suite load, a restore committed between purge reading the node and purge's state change; purge then moved nothing and still answered 200 with an empty list. The data was consistent (all nodes active, nothing removed), but the answer was wrong. Purge now answers `409 not_in_trash` when nothing was purged.
+
+**JSON-only writes.** `POST /api/files/:id/restore` takes an empty JSON body: the Phase 1 rule that writes must be JSON (a CSRF control) is unchanged.

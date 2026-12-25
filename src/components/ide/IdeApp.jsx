@@ -19,6 +19,7 @@ import EditorTabs from './EditorTabs';
 import ExplorerDrawer from './ExplorerDrawer';
 import FileExplorer, { pathOf } from './FileExplorer';
 import MembersDialog from './MembersDialog';
+import TrashDialog from './TrashDialog';
 import StatusBar from './StatusBar';
 import TopBar from './TopBar';
 
@@ -53,6 +54,7 @@ export default function IdeApp({ workspaceId }) {
   const wide = useMediaQuery('(min-width: 768px)');
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [deleteState, setDeleteState] = useState({ busy: false, error: null });
@@ -215,6 +217,7 @@ export default function IdeApp({ workspaceId }) {
         sidebarOpen={sidebarOpen}
         onToggleSidebar={commands.toggleSidebar}
         onOpenMembers={() => setMembersOpen(true)}
+        onOpenTrash={() => setTrashOpen(true)}
         onLogout={session.logout}
       />
       <div className="flex min-h-0 flex-1">
@@ -269,6 +272,7 @@ export default function IdeApp({ workspaceId }) {
         </div>
       )}
 
+      <TrashDialog open={trashOpen} onClose={() => setTrashOpen(false)} workspace={workspace.data} />
       <MembersDialog
         open={membersOpen}
         onClose={() => setMembersOpen(false)}

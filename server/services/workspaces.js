@@ -4,6 +4,7 @@ import { colorForUser } from '../../src/shared/colors.js';
 import { badRequest, conflict, forbidden, HttpError, notFound } from '../lib/errors.js';
 import { toObjectId } from '../lib/http-utils.js';
 import { createLifecycle, inactiveConflict } from './lifecycle.js';
+import { requirePermission } from './permissions.js';
 
 export const TEXT_FIELD = 'content';
 const MAX_NODES_PER_WORKSPACE = 2000;
@@ -243,8 +244,30 @@ export function createWorkspaceService({ db, realtime, logger, metrics }) {
 
     /** Moves the node and its subtree to the trash (M2-T9); history is kept for restore. */
     async deleteNode(userId, nodeId) {
-      const { node } = await requireNodeAccess(userId, nodeId, { states: ['active', 'deleting', 'trashed'] });
+      const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['active', 'deleting', 'trashed'] });
+      requirePermission(membership, 'files.write');
       return lifecycle.deleteNode(userId, node);
+    },
+
+    /** Trashed roots of the workspace (M2-T10). */
+    async listTrash(userId, workspaceId) {
+      const { workspace, membership } = await requireMembership(userId, workspaceId);
+      requirePermission(membership, 'files.read');
+      return lifecycle.listTrash(workspace._id);
+    },
+
+    /** Restores a trashed subtree (M2-T10). */
+    async restoreNode(userId, nodeId) {
+      const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['deleting', 'trashed', 'active'] });
+      requirePermission(membership, 'files.write');
+      return lifecycle.restore(node);
+    },
+
+    /** Deletes a trashed subtree forever: history, search entries, records (M2-T11). Owner only. */
+    async purgeNode(userId, nodeId) {
+      const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['deleting', 'trashed', 'purging', 'active'] });
+      requirePermission(membership, 'trash.purge', 'Only the workspace owner can delete items forever.');
+      return lifecycle.purge(node);
     },
 
     lifecycle,

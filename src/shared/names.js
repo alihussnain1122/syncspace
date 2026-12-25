@@ -23,6 +23,17 @@ export function validateNodeName(raw) {
   return { ok: true, value: name };
 }
 
+/**
+ * Name for a restored node that clashes with an active sibling (M2-T10):
+ * "name (restored)", then "name (restored 2)", ... The base is shortened if
+ * needed so the result is still a valid node name.
+ */
+export function restoredName(name, attempt) {
+  const suffix = attempt <= 1 ? ' (restored)' : ` (restored ${attempt})`;
+  const base = name.slice(0, MAX_NODE_NAME - suffix.length).replace(/[. ]+$/, '');
+  return `${base}${suffix}`;
+}
+
 export function validateWorkspaceName(raw) {
   if (typeof raw !== 'string') return { ok: false, error: 'Workspace name is required.' };
   const name = raw.trim().replace(/\s+/g, ' ');

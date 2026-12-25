@@ -15,7 +15,7 @@ import { createWorkspaceService } from './services/workspaces.js';
  * and, when provided, the Next.js request handler for every other path.
  * Tests call this without Next to exercise the real API and realtime server.
  */
-export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHandler, logger = defaultLogger, buildId = readBuildId({ production: config.production }) }) {
+export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHandler, logger = defaultLogger, buildId = readBuildId({ production: config.production }), startSweeper = true }) {
   // Realtime hooks are wired after the collab server exists (services need them).
   const realtimeRef = {};
   const realtime = {
@@ -33,6 +33,8 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
   const workspaces = createWorkspaceService({ db, realtime, logger, metrics });
   collab = createCollabServer({ db, auth, config, logger, metrics });
   realtimeRef.current = collab.realtime;
+  // Lifecycle sweeper (M2-T11/T12): startup recovery now, then every 10 minutes.
+  const sweeper = startSweeper ? workspaces.lifecycle.startSweeper() : null;
 
   const cspReports = createCspReportStore();
   const api = createApiApp({ db, config, auth, workspaces, logger, metrics, cspReports, buildId });
@@ -76,7 +78,9 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
     cspReports,
     auth,
     workspaces,
+    sweeper,
     async close() {
+      await sweeper?.stop();
       await collab.close();
       await new Promise((resolve) => server.close(() => resolve()));
     },
