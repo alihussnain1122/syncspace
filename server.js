@@ -44,7 +44,7 @@ const nextHandler = nextApp.getRequestHandler();
 const nextUpgradeHandler = typeof nextApp.getUpgradeHandler === 'function' ? nextApp.getUpgradeHandler() : undefined;
 // Schema migrations run before the server listens; a failure stops startup (M1-T4).
 try {
-  await runMigrations(db, { logger });
+  await runMigrations(db, { logger, config });
 } catch (err) {
   if (!err?.logged) logger.error('migration.failed', 'Migrations could not run; startup stopped', { err });
   await db.close().catch(() => {});

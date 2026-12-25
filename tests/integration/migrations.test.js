@@ -51,8 +51,15 @@ afterAll(async () => {
 });
 
 describe('migration runner (M1-T4)', () => {
-  it('ships with no migrations yet', () => {
-    expect(MIGRATIONS).toEqual([]);
+  it('ships well-formed migrations: unique architecture ids, each with up and verify', () => {
+    const ids = MIGRATIONS.map((m) => m.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const m of MIGRATIONS) {
+      expect(m.id).toMatch(/^M-\d{3}-[a-z0-9-]+$/);
+      expect(typeof m.up).toBe('function');
+      expect(typeof m.verify).toBe('function');
+    }
+    expect(ids).toContain('M-005-file-size-audit');
   });
 
   it('applies pending migrations in order and records them; running twice is a no-op', async () => {
@@ -137,10 +144,12 @@ describe('migration runner (M1-T4)', () => {
     const { uri, db } = await freshDb();
     await db.close();
     const env = { ...process.env, NODE_ENV: 'development', MONGODB_URI: uri, LOG_LEVEL: 'info' };
-    for (let i = 0; i < 2; i += 1) {
-      const { stdout } = await run(process.execPath, ['scripts/migrate.js'], { env });
-      const records = stdout.trim().split('\n').map((l) => JSON.parse(l));
-      expect(records.some((r) => r.event === 'migration.none')).toBe(true);
-    }
+    const runCli = async () => (await run(process.execPath, ['scripts/migrate.js'], { env })).stdout.trim().split('\n').map((l) => JSON.parse(l));
+    const first = await runCli();
+    const applied = first.filter((r) => r.event === 'migration.applied').map((r) => r.migration);
+    expect(applied).toEqual(MIGRATIONS.map((m) => m.id));
+    const second = await runCli();
+    expect(second.some((r) => r.event === 'migration.applied')).toBe(false);
+    expect(second.find((r) => r.event === 'migration.status')?.pending).toEqual([]);
   });
 });

@@ -19,9 +19,19 @@ export const MESSAGE_PERSIST_STATUS = 101;
 // Server -> client (workspace rooms only): the file tree changed; refetch it.
 export const MESSAGE_TREE_CHANGED = 102;
 
+// Server -> client (file rooms): size relative to the file limits (M2-T3).
+// Payload: varString "ok" | "near" (90% or more of a limit) | "over" (already
+// above a limit, e.g. a Phase 1 file: deletions are accepted, growth is not).
+export const MESSAGE_SIZE_STATUS = 103;
+export const SIZE_OK = 'ok';
+export const SIZE_NEAR = 'near';
+export const SIZE_OVER = 'over';
+
 // WebSocket close codes used after a connection was accepted.
 export const CLOSE_ACCESS_REVOKED = 4403;
 export const CLOSE_FILE_DELETED = 4404;
+// The update would have taken the file past its size limit; it was not applied.
+export const CLOSE_FILE_TOO_LARGE = 4413;
 export const CLOSE_SESSION_ENDED = 4401;
 export const CLOSE_SERVER_ERROR = 4500;
 

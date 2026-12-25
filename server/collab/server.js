@@ -26,6 +26,7 @@ const HEARTBEAT_MS = 30_000;
 export function createCollabServer({ db, auth, config, logger = defaultLogger, metrics }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   const rooms = new Map();
+  const limits = { maxFileTextChars: config.maxFileTextChars, maxFileStateBytes: config.maxFileStateBytes };
   // Echo the request id (M1-T3) in the 101 response; ids are validated or generated, so header-safe.
   wss.on('headers', (headers, req) => {
     if (req.id) headers.push(`X-Request-Id: ${req.id}`);
@@ -36,7 +37,7 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
     if (!room) {
       // Inserted synchronously, so concurrent joins share one load (no
       // double-initialisation race).
-      room = new Room({ key, ...init, db, logger, metrics });
+      room = new Room({ key, ...init, db, logger, metrics, limits });
       rooms.set(key, room);
       room.load().catch(() => {
         if (rooms.get(key) === room) rooms.delete(key);

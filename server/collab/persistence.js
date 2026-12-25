@@ -19,6 +19,11 @@ const FLUSH_DELAY_MS = 250;
 const MAX_PENDING_BYTES = 512 * 1024;
 const COMPACT_AFTER_WRITES = 100;
 const MAX_RETRY_DELAY_MS = 10_000;
+// Compaction back-off after a failure (architecture §2.2): 1 min doubling to 1 h.
+export const COMPACTION_BACKOFF_MIN_MS = 60_000;
+export const COMPACTION_BACKOFF_MAX_MS = 60 * 60_000;
+// Hard guard below MongoDB's 16 MiB document limit (architecture §2.1).
+export const MAX_WRITE_BYTES = 15 * 1024 * 1024;
 
 export function toUint8(binary) {
   // bson Binary: `buffer` may be over-allocated; `position` is the data length.
@@ -45,8 +50,11 @@ export class RoomPersistence {
    * @param {(status: 'ok'|'error') => void} opts.onStatus
    * @param {object} [opts.logger]
    * @param {object} [opts.metrics] instruments from createAppMetrics (optional)
+   * @param {(stateBytes: number) => void} [opts.onCompacted] called with the exact encoded state size after a compaction
+   * @param {() => number} [opts.now] clock (tests)
+   * @param {number} [opts.maxWriteBytes] BSON guard (tests)
    */
-  constructor({ db, fileId, doc, onPersisted, onStatus, logger = defaultLogger, metrics, flushDelayMs = FLUSH_DELAY_MS }) {
+  constructor({ db, fileId, doc, onPersisted, onStatus, onCompacted = () => {}, logger = defaultLogger, metrics, flushDelayMs = FLUSH_DELAY_MS, now = Date.now, maxWriteBytes = MAX_WRITE_BYTES }) {
     this.db = db;
     this.fileId = fileId;
     this.doc = doc;
@@ -55,6 +63,14 @@ export class RoomPersistence {
     this.logger = logger;
     this.metrics = metrics;
     this.flushDelayMs = flushDelayMs;
+    this.onCompacted = onCompacted;
+    this.now = now;
+    this.maxWriteBytes = maxWriteBytes;
+    // Compaction runs only when enough writes accumulated AND the back-off window has passed.
+    this.nextCompactionAt = 0;
+    this.compactionFailures = 0;
+    // Set when a single update is too large to store: no automatic retries (see flush).
+    this.blocked = false;
     this.pending = [];
     this.pendingBytes = 0;
     this.timer = null;
@@ -86,7 +102,7 @@ export class RoomPersistence {
   }
 
   schedule(delay) {
-    if (this.timer || this.disabled) return;
+    if (this.timer || this.disabled || this.blocked) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       this.flush().catch(() => {});
@@ -100,7 +116,7 @@ export class RoomPersistence {
       if (this.pending.length) return this.flush();
       return;
     }
-    if (!this.pending.length || this.disabled) return;
+    if (!this.pending.length || this.disabled || this.blocked) return;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -113,15 +129,35 @@ export class RoomPersistence {
     const snapshot = Y.encodeSnapshot(Y.snapshot(this.doc));
     const merged = batch.length === 1 ? batch[0] : Y.mergeUpdates(batch);
 
+    // BSON guard: never send a document MongoDB would refuse. A merged batch above
+    // the guard is written as its individual updates instead (each is bounded by the
+    // WebSocket frame limit). A single update above it cannot be stored at all.
+    let docs;
+    if (merged.byteLength <= this.maxWriteBytes) {
+      docs = [merged];
+    } else if (batch.every((u) => u.byteLength <= this.maxWriteBytes)) {
+      docs = batch;
+    } else {
+      this.pending = batch.concat(this.pending);
+      this.pendingBytes += batchBytes;
+      this.blocked = true;
+      this.setStatus('error');
+      this.metrics?.persistOversize.inc({ op: 'flush' });
+      this.logger.error?.('persistence.write_too_large', 'A document update exceeds the write size guard; it is kept in memory and not retried', {
+        fileId: this.fileId,
+        bytes: Math.max(...batch.map((u) => u.byteLength)),
+        limitBytes: this.maxWriteBytes,
+      });
+      return;
+    }
+
     this.flushing = (async () => {
       const started = process.hrtime.bigint();
       try {
-        await this.db.docUpdates.insertOne({
-          fileId: this.fileId,
-          update: Buffer.from(merged),
-          size: merged.byteLength,
-          createdAt: new Date(),
-        });
+        const createdAt = new Date();
+        const rows = docs.map((u) => ({ fileId: this.fileId, update: Buffer.from(u), size: u.byteLength, createdAt }));
+        if (rows.length === 1) await this.db.docUpdates.insertOne(rows[0]);
+        else await this.db.docUpdates.insertMany(rows, { ordered: true });
       } catch (err) {
         // Put the batch back in front so ordering of retries is preserved.
         this.pending = batch.concat(this.pending);
@@ -136,10 +172,10 @@ export class RoomPersistence {
       this.metrics?.persistFlushSeconds.observe({}, Number(process.hrtime.bigint() - started) / 1e9);
       this.failures = 0;
       this.persistedSnapshot = snapshot;
-      this.writesSinceCompaction += 1;
+      this.writesSinceCompaction += docs.length;
       this.setStatus('ok');
       this.onPersisted(snapshot);
-      if (this.writesSinceCompaction >= COMPACT_AFTER_WRITES) await this.compact().catch(() => {});
+      if (this.shouldCompact()) await this.compact().catch(() => {});
     })();
 
     try {
@@ -162,9 +198,19 @@ export class RoomPersistence {
    * data recoverable at every point: if we crash between the two steps the
    * log merely contains duplicates, which Yjs applies idempotently.
    */
+  shouldCompact() {
+    return this.writesSinceCompaction >= COMPACT_AFTER_WRITES && this.now() >= this.nextCompactionAt;
+  }
+
   async compact() {
     try {
       const full = Y.encodeStateAsUpdate(this.doc);
+      if (full.byteLength > this.maxWriteBytes) {
+        this.metrics?.persistOversize.inc({ op: 'compaction' });
+        const err = new Error(`Compacted state is ${full.byteLength} bytes, above the ${this.maxWriteBytes}-byte write guard`);
+        err.code = 'WRITE_TOO_LARGE';
+        throw err;
+      }
       const { insertedId } = await this.db.docUpdates.insertOne({
         fileId: this.fileId,
         update: Buffer.from(full),
@@ -174,8 +220,22 @@ export class RoomPersistence {
       });
       await this.db.docUpdates.deleteMany({ fileId: this.fileId, _id: { $lt: insertedId } });
       this.writesSinceCompaction = 1;
+      this.compactionFailures = 0;
+      this.nextCompactionAt = 0;
+      this.onCompacted(full.byteLength);
     } catch (err) {
+      // Back off (1 min doubling to 1 h) so a failing compaction is not retried, and
+      // the full state not re-encoded, on every flush. One log line per window.
+      this.compactionFailures += 1;
+      const delay = Math.min(COMPACTION_BACKOFF_MAX_MS, COMPACTION_BACKOFF_MIN_MS * 2 ** (this.compactionFailures - 1));
+      this.nextCompactionAt = this.now() + delay;
       this.metrics?.persistCompaction.inc({ result: 'error' });
+      this.logger.error?.('persistence.compaction_failed', 'History compaction failed; flushes continue, next attempt after back-off', {
+        fileId: this.fileId,
+        attempt: this.compactionFailures,
+        retryInSeconds: Math.round(delay / 1000),
+        err,
+      });
       throw err;
     }
     this.metrics?.persistCompaction.inc({ result: 'ok' });

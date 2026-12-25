@@ -4,13 +4,19 @@ import * as decoding from 'lib0/decoding';
 import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import {
+  CLOSE_FILE_TOO_LARGE,
   MESSAGE_AWARENESS,
   MESSAGE_PERSISTED,
   MESSAGE_PERSIST_STATUS,
   MESSAGE_QUERY_AWARENESS,
+  MESSAGE_SIZE_STATUS,
   MESSAGE_SYNC,
   MESSAGE_TREE_CHANGED,
+  SIZE_NEAR,
+  SIZE_OK,
+  SIZE_OVER,
 } from '../../src/shared/protocol.js';
+import { DEFAULT_MAX_FILE_STATE_BYTES, DEFAULT_MAX_FILE_TEXT_CHARS, SIZE_WARNING_RATIO } from '../../src/shared/limits.js';
 import { TEXT_FIELD } from '../services/workspaces.js';
 import { loadUpdates, RoomPersistence } from './persistence.js';
 import { sanitizeAwarenessUpdate } from './awareness-sanitize.js';
@@ -25,7 +31,7 @@ export const MAX_CONNECTIONS_PER_ROOM = 50;
  *                    never modified or persisted.
  */
 export class Room {
-  constructor({ key, kind, id, workspaceId, db, logger, metrics }) {
+  constructor({ key, kind, id, workspaceId, db, logger, metrics, limits = {} }) {
     this.key = key;
     this.kind = kind;
     this.id = id; // ObjectId of file or workspace
@@ -42,6 +48,14 @@ export class Room {
     this.destroyed = false;
     this.emptyTimer = null;
     this.ready = null;
+    // Size limits (M2-T3, architecture §2.1), checked BEFORE an update is applied
+    // because a CRDT update cannot be rolled back.
+    this.maxChars = limits.maxFileTextChars ?? DEFAULT_MAX_FILE_TEXT_CHARS;
+    this.maxStateBytes = limits.maxFileStateBytes ?? DEFAULT_MAX_FILE_STATE_BYTES;
+    // Upper bound on the encoded state: exact at load and after each compaction,
+    // plus the size of every update applied since (merging never grows the state).
+    this.stateBytesEstimate = 0;
+    this.sizeStatus = SIZE_OK;
   }
 
   load() {
@@ -57,7 +71,16 @@ export class Room {
       Y.transact(this.doc, () => {
         for (const u of updates) Y.applyUpdate(this.doc, u, 'persistence');
       });
-      this.doc.getText(TEXT_FIELD);
+      this.text = this.doc.getText(TEXT_FIELD);
+      this.stateBytesEstimate = Y.encodeStateAsUpdate(this.doc).byteLength;
+      this.sizeStatus = this.computeSizeStatus();
+      if (this.sizeStatus === SIZE_OVER) {
+        this.logger.warn?.('collab.file_over_limit', 'File is above its size limit; growth is refused, deletions are accepted', {
+          room: this.key,
+          chars: this.text.length,
+          stateBytes: this.stateBytesEstimate,
+        });
+      }
       this.persistence = new RoomPersistence({
         db: this.db,
         fileId: this.id,
@@ -66,6 +89,10 @@ export class Room {
         metrics: this.metrics,
         onPersisted: (snapshot) => this.broadcast(encodePersisted(snapshot)),
         onStatus: (status) => this.broadcast(encodePersistStatus(status)),
+        onCompacted: (stateBytes) => {
+          this.stateBytesEstimate = stateBytes;
+          this.refreshSizeStatus();
+        },
       });
       this.persistence.markLoaded(updates.length);
       this.doc.on('update', (update, origin) => {
@@ -116,6 +143,7 @@ export class Room {
     if (this.persistence) {
       this.send(conn, encodePersisted(this.persistence.persistedSnapshot));
       if (this.persistence.status !== 'ok') this.send(conn, encodePersistStatus(this.persistence.status));
+      if (this.sizeStatus !== SIZE_OK) this.send(conn, encodeSizeStatus(this.sizeStatus));
     }
   }
 
@@ -128,7 +156,12 @@ export class Room {
         const encoder = encoding.createEncoder();
         encoding.writeVarUint(encoder, MESSAGE_SYNC);
         if (this.kind === 'file') {
-          syncProtocol.readSyncMessage(decoder, encoder, this.doc, conn);
+          const syncType = decoding.readVarUint(decoder);
+          if (syncType === syncProtocol.messageYjsSyncStep1) {
+            syncProtocol.readSyncStep1(decoder, encoder, this.doc);
+          } else if (syncType === syncProtocol.messageYjsSyncStep2 || syncType === syncProtocol.messageYjsUpdate) {
+            if (!this.applyClientUpdate(conn, decoding.readVarUint8Array(decoder))) return;
+          }
         } else {
           // Workspace rooms are read-only: answer step 1, ignore writes.
           const syncType = decoding.readVarUint(decoder);
@@ -163,6 +196,74 @@ export class Room {
         // Unknown message types (including auth) are ignored.
         break;
     }
+  }
+
+  /**
+   * Applies a sync step 2 or update payload from a client, unless it could take
+   * the file past a limit. Returns false if the connection was closed.
+   */
+  applyClientUpdate(conn, update) {
+    if (!this.fitsLimits(update)) {
+      this.metrics?.updatesRejected.inc({ reason: 'too_large' });
+      this.logger.warn?.('collab.update_rejected', 'Update refused: the file would exceed its size limit', {
+        room: this.key,
+        reason: 'too_large',
+        updateBytes: update.byteLength,
+        chars: this.text.length,
+        stateBytes: this.stateBytesEstimate,
+      });
+      // The rest of the room is unaffected; only this connection is closed.
+      conn.ws.close(CLOSE_FILE_TOO_LARGE, 'File too large');
+      return false;
+    }
+    try {
+      Y.applyUpdate(this.doc, update, conn);
+    } catch (err) {
+      // Same as y-protocols: a malformed update is reported and ignored.
+      this.logger.warn?.('collab.bad_update', 'Could not apply a document update', { room: this.key, err });
+      return true;
+    }
+    this.stateBytesEstimate += update.byteLength;
+    this.refreshSizeStatus();
+    return true;
+  }
+
+  /**
+   * Check 1: the v1 encoding stores inserted strings as UTF-8, and every UTF-16
+   * code unit takes at least one byte, so the update size bounds the characters
+   * it can add. Check 2: the state estimate plus the update bounds the new state.
+   * An update with no new items (deletions only) cannot grow the text, so it is
+   * always accepted; that keeps over-limit files editable for deletions.
+   */
+  fitsLimits(update) {
+    const fitsText = this.text.length + update.byteLength <= this.maxChars;
+    let fitsState = this.stateBytesEstimate + update.byteLength <= this.maxStateBytes;
+    if (fitsText && !fitsState) {
+      // The estimate only grows between compactions; refresh it to the exact size
+      // before refusing (at most once per refused update, and the sender is closed).
+      this.stateBytesEstimate = Y.encodeStateAsUpdate(this.doc).byteLength;
+      fitsState = this.stateBytesEstimate + update.byteLength <= this.maxStateBytes;
+    }
+    if (fitsText && fitsState) return true;
+    try {
+      return Y.decodeUpdate(update).structs.length === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  computeSizeStatus() {
+    const ratio = Math.max(this.text.length / this.maxChars, this.stateBytesEstimate / this.maxStateBytes);
+    if (ratio > 1) return SIZE_OVER;
+    if (ratio >= SIZE_WARNING_RATIO) return SIZE_NEAR;
+    return SIZE_OK;
+  }
+
+  refreshSizeStatus() {
+    const next = this.computeSizeStatus();
+    if (next === this.sizeStatus) return;
+    this.sizeStatus = next;
+    this.broadcast(encodeSizeStatus(next));
   }
 
   removeConnection(conn, onEmpty) {
@@ -235,6 +336,13 @@ function encodePersisted(snapshot) {
   const enc = encoding.createEncoder();
   encoding.writeVarUint(enc, MESSAGE_PERSISTED);
   encoding.writeVarUint8Array(enc, snapshot);
+  return encoding.toUint8Array(enc);
+}
+
+function encodeSizeStatus(status) {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, MESSAGE_SIZE_STATUS);
+  encoding.writeVarString(enc, status);
   return encoding.toUint8Array(enc);
 }
 

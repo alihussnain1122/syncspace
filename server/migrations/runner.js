@@ -30,9 +30,10 @@ async function waitForDatabase(db, timeoutMs) {
  * @param {object} [opts]
  * @param {Array<{ id: string, description?: string, up: Function, verify?: Function }>} [opts.migrations]
  * @param {boolean} [opts.dryRun] report pending migrations without applying them
+ * @param {object} [opts.config] application config, passed to each migration (e.g. size limits)
  * @returns {Promise<{ applied: string[], pending: string[] }>}
  */
-export async function runMigrations(db, { migrations = MIGRATIONS, logger = defaultLogger, dryRun = false, dbTimeoutMs = 60_000 } = {}) {
+export async function runMigrations(db, { migrations = MIGRATIONS, logger = defaultLogger, dryRun = false, dbTimeoutMs = 60_000, config = {} } = {}) {
   const ids = migrations.map((m) => m.id);
   if (new Set(ids).size !== ids.length) throw new Error('Duplicate migration ids.');
   // Nothing to do: do not touch (or wait for) the database, so startup keeps
@@ -55,8 +56,8 @@ export async function runMigrations(db, { migrations = MIGRATIONS, logger = defa
     const started = Date.now();
     logger.info?.('migration.start', 'Applying migration', { migration: m.id });
     try {
-      await m.up(db, { logger });
-      if (m.verify && !(await m.verify(db))) throw new Error(`Verification failed for ${m.id}`);
+      await m.up(db, { logger, config });
+      if (m.verify && !(await m.verify(db, { logger, config }))) throw new Error(`Verification failed for ${m.id}`);
       await db.schemaMigrations.insertOne({ _id: m.id, description: m.description ?? '', appliedAt: new Date(), durationMs: Date.now() - started });
     } catch (err) {
       logger.error?.('migration.failed', 'Migration failed; startup stopped', { migration: m.id, err });

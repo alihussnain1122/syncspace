@@ -137,6 +137,20 @@ describe('IDE shell', () => {
     expect(screen.getAllByTestId('status-indicator')[0].dataset.status).toBe('offline');
   });
 
+  it('makes the editor read-only when the server refused an edit as too large (M2-T3)', async () => {
+    mockApi();
+    render(<IdeApp workspaceId="w1" />);
+    await waitFor(() => expect(created.files).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.hasSession).toBe('true'));
+    const s = created.files[0];
+    act(() => s.update({ connected: true, everConnected: true, synced: true, everSynced: true }));
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.readonly).toBe('false'));
+    act(() => s.update({ tooLarge: true, connected: false, unsaved: true }));
+    expect(screen.getByTestId('editor').dataset.readonly).toBe('true');
+    expect(screen.getAllByTestId('status-indicator')[0].dataset.status).toBe('error');
+    expect(screen.getAllByTestId('status-indicator')[0].textContent).toContain('Too large — not saved');
+  });
+
   it('opens a file from the explorer in a new tab with its own session', async () => {
     mockApi();
     render(<IdeApp workspaceId="w1" />);

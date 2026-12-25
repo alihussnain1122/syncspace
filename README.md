@@ -65,6 +65,8 @@ npm run db:up               # starts a MongoDB 7 replica set (rs0) in Docker on 
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`; anything else is rejected at startup. Server logs are one JSON object per line on stdout (`time`, `level`, `msg`, `event`, context). Cookies, tokens, passwords, sessions, document text, awareness data, Yjs updates and email addresses are redacted |
 | `TRUST_PROXY` | `false` | `true` only behind your own reverse proxy: its `X-Request-Id` is then reused (if well formed) instead of a generated id. Every response echoes the id in `X-Request-Id`, and each HTTP request and WebSocket upgrade writes one access-log line (route pattern, status, duration; never raw paths or query strings) |
 | `METRICS_TOKEN` | unset | Enables `GET /api/metrics` (Prometheus text format) for requests with `Authorization: Bearer <token>`; at least 16 characters. Unset, or a missing or wrong token, returns 404. Labels never contain ids |
+| `MAX_FILE_TEXT_CHARS` | `1000000` | Largest file, in characters (UTF-16 code units). An edit that could exceed it is refused before it is applied: that tab becomes read-only and shows "Too large — not saved"; everyone else keeps editing. A warning appears at 90% |
+| `MAX_FILE_STATE_BYTES` | `8388608` (8 MiB) | Largest encoded document state; at most 12 MiB so a compacted file always fits in one MongoDB document. Files that were already larger stay readable and accept deletions, but refuse growth (they are never truncated) |
 
 ## Run
 

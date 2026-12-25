@@ -14,7 +14,7 @@ try {
   const config = loadConfig();
   logger = createLogger({ level: config.logLevel });
   db = await connectDatabase(config.mongoUri, { logger, requireReplicaSet: true });
-  await runMigrations(db, { logger, dryRun });
+  await runMigrations(db, { logger, dryRun, config });
   process.exitCode = 0;
 } catch (err) {
   // runMigrations has already logged migration failures with their id.

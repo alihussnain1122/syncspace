@@ -66,3 +66,20 @@ describe('metrics token configuration', () => {
     expect(() => load({ METRICS_TOKEN: 'short' })).toThrow(/METRICS_TOKEN must be at least 16 characters/);
   });
 });
+
+describe('document size limits (M2-T3)', () => {
+  const load = (env) => loadConfig({ MONGODB_URI: 'mongodb://127.0.0.1:27017/x?replicaSet=rs0', ...env }, { loadDotEnv: false });
+  it('defaults to 1,000,000 characters and 8 MiB', () => {
+    const c = load({});
+    expect(c.maxFileTextChars).toBe(1_000_000);
+    expect(c.maxFileStateBytes).toBe(8 * 1024 * 1024);
+  });
+  it('accepts overrides and rejects invalid or unsafe values', () => {
+    expect(load({ MAX_FILE_TEXT_CHARS: '5000', MAX_FILE_STATE_BYTES: '65536' })).toMatchObject({ maxFileTextChars: 5000, maxFileStateBytes: 65536 });
+    expect(() => load({ MAX_FILE_TEXT_CHARS: '0' })).toThrow(/MAX_FILE_TEXT_CHARS/);
+    expect(() => load({ MAX_FILE_TEXT_CHARS: '1.5' })).toThrow(/MAX_FILE_TEXT_CHARS/);
+    expect(() => load({ MAX_FILE_STATE_BYTES: 'big' })).toThrow(/MAX_FILE_STATE_BYTES/);
+    // Must leave room under MongoDB's 16 MiB document limit for the compacted state.
+    expect(() => load({ MAX_FILE_STATE_BYTES: String(16 * 1024 * 1024) })).toThrow(/12 MiB/);
+  });
+});

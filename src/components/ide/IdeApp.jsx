@@ -179,7 +179,7 @@ export default function IdeApp({ workspaceId }) {
   });
   const activeNode = activeId ? nodesById.get(activeId) : null;
   const activeFile = activeId ? { id: activeId, name: activeNode?.name || '' } : null;
-  const readOnly = !activeState?.everSynced || !!activeState?.fatal;
+  const readOnly = !activeState?.everSynced || !!activeState?.fatal || !!activeState?.tooLarge;
 
   const explorer = (
     <FileExplorer

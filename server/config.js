@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { LOG_LEVELS } from './lib/logger.js';
+import { DEFAULT_MAX_FILE_STATE_BYTES, DEFAULT_MAX_FILE_TEXT_CHARS } from '../src/shared/limits.js';
 
 // Loads .env (if present) and validates configuration once at startup.
 // Throws with a clear message instead of starting with unsafe defaults.
@@ -60,6 +61,15 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
   const logLevel = env.LOG_LEVEL || 'info';
   if (!LOG_LEVELS.includes(logLevel)) errors.push(`LOG_LEVEL must be one of: ${LOG_LEVELS.join(', ')}.`);
 
+  // Document size limits (D2-5). The state limit must stay well below MongoDB's
+  // 16 MiB document size: compaction writes the whole state as one document.
+  const maxFileTextChars = Number(env.MAX_FILE_TEXT_CHARS || DEFAULT_MAX_FILE_TEXT_CHARS);
+  if (!(Number.isInteger(maxFileTextChars) && maxFileTextChars > 0)) errors.push('MAX_FILE_TEXT_CHARS must be a positive integer.');
+  const maxFileStateBytes = Number(env.MAX_FILE_STATE_BYTES || DEFAULT_MAX_FILE_STATE_BYTES);
+  if (!(Number.isInteger(maxFileStateBytes) && maxFileStateBytes > 0 && maxFileStateBytes <= 12 * 1024 * 1024)) {
+    errors.push('MAX_FILE_STATE_BYTES must be a positive integer of at most 12582912 (12 MiB).');
+  }
+
   if (errors.length) {
     const err = new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
     err.code = 'CONFIG_INVALID';
@@ -80,5 +90,7 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
     logLevel,
     trustProxy,
     metricsToken,
+    maxFileTextChars,
+    maxFileStateBytes,
   };
 }

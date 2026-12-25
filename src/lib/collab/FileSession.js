@@ -5,11 +5,16 @@ import { Awareness } from 'y-protocols/awareness';
 import {
   CLOSE_ACCESS_REVOKED,
   CLOSE_FILE_DELETED,
+  CLOSE_FILE_TOO_LARGE,
   CLOSE_SESSION_ENDED,
   COLLAB_PATH,
   MESSAGE_PERSISTED,
   MESSAGE_PERSIST_STATUS,
+  MESSAGE_SIZE_STATUS,
   MESSAGE_TREE_CHANGED,
+  SIZE_NEAR,
+  SIZE_OK,
+  SIZE_OVER,
 } from '../../shared/protocol.js';
 import { isSnapshotCovered } from '../../shared/snapshot.js';
 import { deriveStatus } from './status.js';
@@ -50,6 +55,9 @@ class RoomSession {
       persistError: false,
       serviceIssue: null,
       fatal: null,
+      // File rooms only (M2-T3): 'ok' | 'near' | 'over', and whether the server refused an edit.
+      sizeStatus: SIZE_OK,
+      tooLarge: false,
     };
     this.destroyed = false;
     this.lastDiagnose = 0;
@@ -95,6 +103,7 @@ class RoomSession {
     if (code === CLOSE_SESSION_ENDED) return this.setFatal(FATAL.session);
     if (code === CLOSE_ACCESS_REVOKED) return this.setFatal(FATAL.access);
     if (code === CLOSE_FILE_DELETED) return this.setFatal(FATAL.deleted);
+    if (code === CLOSE_FILE_TOO_LARGE) return this.setTooLarge();
     // The browser hides HTTP status codes of rejected upgrades, so ask the
     // REST API why we could not connect (expired session, removed access,
     // database outage) instead of retrying blindly forever.
@@ -123,6 +132,16 @@ class RoomSession {
 
   notFoundFatal() {
     return FATAL.access;
+  }
+
+  /**
+   * The server refused an edit that would take the file past its size limit.
+   * Stop syncing (reconnecting would only resend the refused edit) and become
+   * read-only; the refused edits stay in this tab and are never shown as saved.
+   */
+  setTooLarge() {
+    this.provider.disconnect();
+    this.update({ tooLarge: true, connected: false, unsaved: true });
   }
 
   setFatal(fatal) {
@@ -186,6 +205,10 @@ export class FileSession extends RoomSession {
     this.setMessageHandler(MESSAGE_PERSIST_STATUS, (decoder) => {
       this.update({ persistError: decoding.readVarString(decoder) === 'error' });
     });
+    this.setMessageHandler(MESSAGE_SIZE_STATUS, (decoder) => {
+      const value = decoding.readVarString(decoder);
+      if (value === SIZE_OK || value === SIZE_NEAR || value === SIZE_OVER) this.update({ sizeStatus: value });
+    });
     this.doc.on('update', () => this.scheduleCheck());
     this.onSynced = () => this.checkSaved();
   }
@@ -208,7 +231,7 @@ export class FileSession extends RoomSession {
   }
 
   checkSaved() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.state.tooLarge) return;
     const unsaved = !isSnapshotCovered(Y.snapshot(this.doc), this.persistedSnapshot);
     if (unsaved !== this.state.unsaved) this.update({ unsaved });
   }

@@ -135,6 +135,8 @@ export function createAppMetrics({ rooms = () => [] } = {}) {
     persistFlush: registry.counter('persist_flush_total', 'Document update flushes to MongoDB by outcome.', { result }),
     persistFlushSeconds: registry.histogram('persist_flush_seconds', 'Duration of document update flushes.', {}),
     persistCompaction: registry.counter('persist_compaction_total', 'Document history compactions by outcome.', { result }),
+    updatesRejected: registry.counter('updates_rejected_total', 'Document updates refused before being applied, by reason.', { reason: ['too_large', 'viewer', 'deleting'] }),
+    persistOversize: registry.counter('persist_oversize_total', 'Document writes refused by the BSON size guard, by operation.', { op: ['flush', 'compaction'] }),
     cspReports: registry.counter('csp_reports_total', 'CSP report-only violations received, by directive.', { directive: DIRECTIVES }),
   };
 }

@@ -135,3 +135,22 @@ Every row gave the same result on 7.0.41 and on 8.3.16.
   - `server.js` against a standalone server exits with code 1, logs `db.replica_set_required` with the remediation, and never logs `server.ready`.
 - **Test fix:** `tests/frontend/ide-shell.test.jsx` "reflects honest connection states" failed once in a full run. It asserted the top-bar status as soon as the fake file session was constructed. The session becomes the active one a render later; until then the top bar shows the workspace channel's status (`connecting`). The test now first waits for the editor to receive the session (the precondition the neighbouring test already waits for); assertions and timeouts are unchanged.
 - **Results:** lint passes. Vitest 189/189 in two consecutive full runs on 8.3.16 and one on 7.0.41, with the CI report guard passing each time. The production build passes. Production E2E 2/2 (on the in-memory replica set).
+
+## M2-T3 to M2-T5: size limits, bounded compaction, size audit
+
+**Size limits (M2-T3).** `Room` now reads each sync step 2 and update payload itself and checks it **before** `Y.applyUpdate`:
+
+- Text: `ytext.length + update.byteLength > MAX_FILE_TEXT_CHARS` refuses. Q5 confirmed the byte length bounds the inserted UTF-16 code units (property test over 4,000+ generated updates).
+- State: `stateBytesEstimate + update.byteLength > MAX_FILE_STATE_BYTES` refuses. The estimate is exact at load and after each compaction and grows by each applied update. Before refusing on this check it is recomputed exactly once, so a stale estimate (for example while compaction is backing off) never refuses an edit that fits.
+- An update with no new items (deletions only) is always accepted: it cannot grow the text, and over-limit files stay editable for deletions.
+- On refusal: the connection is closed with **4413**, `updates_rejected_total{reason="too_large"}` is incremented, and one `collab.update_rejected` warning is logged (sizes only, no content). The room, its persistence and the other connections are unaffected.
+- New message `MESSAGE_SIZE_STATUS` (103): `near` at 90% of either limit, `over` above one. It is sent on join and on change.
+- Client: 4413 makes the session read-only ("Too large — not saved"; the refused edits stay only in that tab, never shown as saved) and stops reconnecting, which would only resend the refused edit. `near`/`over` add a warning to the status and a non-blocking banner; the document stays visible.
+
+**Bounded compaction (M2-T4).** Compaction requires `writesSinceCompaction ≥ 100` **and** `now ≥ nextCompactionAt`. A failure sets the next attempt 1 min later, doubling to 1 h, logs `persistence.compaction_failed` once per window and counts the error. Previously a failing compaction re-encoded the full state on every flush. The 15 MiB guard refuses an oversized compaction before it reaches MongoDB (backed off like any failure). An oversized merged flush batch is written as its individual updates (each bounded by the 4 MiB frame limit). A single update above the guard is kept in memory, reported once with status `error`, and never retried automatically, so nothing is dropped and MongoDB is not hammered. After a successful compaction the room's state estimate is reset to the exact size.
+
+**Size audit (M2-T5).** `M-005-file-size-audit` is the first shipped migration. It rebuilds each file's document from its history, measures text length and encoded state, and sets `overLimit: true` on files above the configured limits (clearing it on files back within them, so re-running is idempotent). It logs counts and flagged ids and sizes only. The history is never modified: the fixture test compares every `doc_updates` row byte for byte before and after two runs.
+
+**Behaviour change to note.** With a migration shipped, startup now waits for MongoDB (up to 60 s, M1-T4 runner) before listening, instead of starting while MongoDB is unreachable. This is the documented M1-T4/§9.1 design: Phase 2 code never runs against an unmigrated database.
+
+**Finding (not changed).** Yjs encodes text with `TextEncoder`, so a lone UTF-16 surrogate becomes U+FFFD on other replicas (same length, different string). Editors do not produce lone surrogates in normal typing; recorded for awareness only.
