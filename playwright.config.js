@@ -25,6 +25,6 @@ export default defineConfig({
     timeout: 240_000,
     reuseExistingServer: false,
     stdout: 'pipe',
-    env: { E2E_PORT: PORT, E2E_PROD: process.env.E2E_PROD || '0' },
+    env: { E2E_PORT: PORT, E2E_PROD: process.env.E2E_PROD || '0', ...(process.env.E2E_CSP_REPORT ? { E2E_CSP_REPORT: process.env.E2E_CSP_REPORT } : {}) },
   },
 });

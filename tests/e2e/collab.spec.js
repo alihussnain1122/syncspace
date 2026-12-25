@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures.js';
 
 // Two independent browser contexts (separate cookie jars) = two users.
 // Covers: registration, workspace creation, inviting a member, file creation,

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures.js';
 
 // Responsive layout of the IDE at desktop, laptop, tablet and mobile widths.
 // One user and one page that is resized, so the layout must also follow live

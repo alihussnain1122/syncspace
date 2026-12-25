@@ -32,4 +32,19 @@ process.on('exit', () => {
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);
 
+// CSP spike / gate (M1-T7, M7-T1): with E2E_CSP_REPORT set, the server's
+// sanitized `csp.report` log lines (which include violations raised inside
+// workers) are appended to the same file as the browser-side collector's.
+if (process.env.E2E_CSP_REPORT) {
+  const { appendFileSync } = await import('node:fs');
+  process.env.LOG_LEVEL = 'debug';
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk, ...rest) => {
+    for (const line of String(chunk).split('\n')) {
+      if (line.includes('"event":"csp.report"')) appendFileSync(process.env.E2E_CSP_REPORT, `${JSON.stringify({ via: 'server', ...JSON.parse(line) })}\n`);
+    }
+    return write(chunk, ...rest);
+  };
+}
+
 await import('../../server.js');

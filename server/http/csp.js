@@ -125,7 +125,7 @@ export function createCspReportRouter({ config, store, metrics, logger, aggregat
         const documentUrl = body.documentURL ?? body['document-uri'];
         if (!documentUrl || !config.allowedOrigins.includes(sourceOf(documentUrl))) continue;
         const directive = directiveOf(body);
-        store.add({
+        const entry = {
           receivedAt: new Date().toISOString(),
           directive,
           blocked: sourceOf(body.blockedURL ?? body['blocked-uri']) ?? 'unknown',
@@ -134,7 +134,9 @@ export function createCspReportRouter({ config, store, metrics, logger, aggregat
           sourcePath: pathOf(body.sourceFile ?? body['source-file']),
           line: Number.isInteger(body.lineNumber ?? body['line-number']) ? (body.lineNumber ?? body['line-number']) : undefined,
           disposition: body.disposition === 'enforce' ? 'enforce' : 'report',
-        });
+        };
+        store.add(entry);
+        logger.debug?.('csp.report', 'CSP report-only violation', entry);
         metrics?.cspReports.inc({ directive });
         counts.set(directive, (counts.get(directive) ?? 0) + 1);
         stored += 1;

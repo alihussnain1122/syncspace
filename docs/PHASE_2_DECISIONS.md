@@ -337,8 +337,8 @@ Remaining questions are all **spikes**, answered by investigation before the dep
 
 | Id | Question | Type | Default or approach | Resolved by |
 | --- | --- | --- | --- | --- |
-| Q1 | Can a per-request nonce be passed to Next 16 from the custom server for the already-dynamic `/w/[id]`, and are the static pages' inline scripts the same on every load within a build (hashable)? | spike | Hashes for static routes, nonce for the dynamic route; otherwise stay report-only | M1-T7 |
-| Q2 | Which CSP sources do Monaco 0.58 workers, fonts and styles need (`blob:`, `data:`, any `eval`)? | spike | Start strict; add only what the reports show is necessary | M1-T7 |
+| Q1 | Can a per-request nonce be passed to Next 16 from the custom server for the already-dynamic `/w/[id]`, and are the static pages' inline scripts the same on every load within a build (hashable)? | **answered (M1-T7)** | Yes to both: static routes' inline scripts are identical on every load and to the prerendered HTML (hashable); Next 16 applies a nonce from the request CSP header set by the custom server to every script on `/w/[id]`. Hashes for static routes, nonce for `/w/[id]` ([PHASE_2_REPORT.md](PHASE_2_REPORT.md#m1-t7-csp-compatibility-spike-q1-q2)) | M1-T7 |
+| Q2 | Which CSP sources do Monaco 0.58 workers, fonts and styles need (`blob:`, `data:`, any `eval`)? | **answered (M1-T7)** | None beyond the phase A policy: no `blob:`, extra `data:` or `eval` in production; the only violations are Next.js inline scripts ([PHASE_2_REPORT.md](PHASE_2_REPORT.md#m1-t7-csp-compatibility-spike-q1-q2)) | M1-T7 |
 | Q3 | Every path into Monaco's undo, including native `historyUndo`/`historyRedo` input events (no Monaco handler exists) and touch or OS menus | spike | Intercept keybindings, `editor.trigger` and `beforeinput` | M3-T1 |
 | Q4 | Can Monaco's own undo stack be kept empty or bounded with public API? | spike | If not, make it unreachable and bound its memory | M3-T1 |
 | Q5 | Is `update.byteLength ≥` the number of UTF-16 code units inserted, for every client update shape? | spike (property test) | Expected yes; if not, use a stricter bound | M2-T3 |
