@@ -39,19 +39,21 @@ async function instrument(context, testInfo) {
 }
 
 export const test = base.extend({
-  context: async ({ context }, use, testInfo) => {
+  // Fixture callbacks are named `provide` (Playwright passes them positionally)
+  // so the React Hooks lint rule does not mistake them for React's `use`.
+  context: async ({ context }, provide, testInfo) => {
     await instrument(context, testInfo);
-    await use(context);
+    await provide(context);
   },
   cspNewContext: [
-    async ({ browser }, use, testInfo) => {
+    async ({ browser }, provide, testInfo) => {
       const original = browser.newContext.bind(browser);
       browser.newContext = async (...args) => {
         const ctx = await original(...args);
         await instrument(ctx, testInfo);
         return ctx;
       };
-      await use();
+      await provide();
       browser.newContext = original;
     },
     { auto: true },
