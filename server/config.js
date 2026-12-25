@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { LOG_LEVELS } from './lib/logger.js';
 
 // Loads .env (if present) and validates configuration once at startup.
 // Throws with a clear message instead of starting with unsafe defaults.
@@ -47,6 +48,9 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
   }
   const allowRegistration = registrationSetting === undefined ? !production : registrationSetting === 'true';
 
+  const logLevel = env.LOG_LEVEL || 'info';
+  if (!LOG_LEVELS.includes(logLevel)) errors.push(`LOG_LEVEL must be one of: ${LOG_LEVELS.join(', ')}.`);
+
   if (errors.length) {
     const err = new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
     err.code = 'CONFIG_INVALID';
@@ -64,5 +68,6 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
     cookieSecure,
     cookieName: cookieSecure ? '__Host-ss_session' : 'ss_session',
     allowRegistration,
+    logLevel,
   };
 }

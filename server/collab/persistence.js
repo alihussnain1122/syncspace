@@ -1,4 +1,5 @@
 import * as Y from 'yjs';
+import { defaultLogger } from '../lib/logger.js';
 
 // MongoDB-backed Yjs persistence.
 //
@@ -44,7 +45,7 @@ export class RoomPersistence {
    * @param {(status: 'ok'|'error') => void} opts.onStatus
    * @param {object} [opts.logger]
    */
-  constructor({ db, fileId, doc, onPersisted, onStatus, logger = console, flushDelayMs = FLUSH_DELAY_MS }) {
+  constructor({ db, fileId, doc, onPersisted, onStatus, logger = defaultLogger, flushDelayMs = FLUSH_DELAY_MS }) {
     this.db = db;
     this.fileId = fileId;
     this.doc = doc;
@@ -124,7 +125,7 @@ export class RoomPersistence {
         this.pendingBytes += batchBytes;
         this.failures += 1;
         this.setStatus('error');
-        this.logger.error?.(`[persistence] write failed for ${this.fileId} (attempt ${this.failures}): ${err.message}`);
+        this.logger.error?.('persistence.write_failed', 'Document update write failed', { fileId: this.fileId, attempt: this.failures, err });
         throw err;
       }
       this.failures = 0;

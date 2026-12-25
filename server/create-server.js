@@ -2,6 +2,7 @@ import http from 'node:http';
 import { COLLAB_PATH } from '../src/shared/protocol.js';
 import { createCollabServer } from './collab/server.js';
 import { createApiApp } from './http/app.js';
+import { defaultLogger } from './lib/logger.js';
 import { createAuthService } from './services/auth.js';
 import { createWorkspaceService } from './services/workspaces.js';
 
@@ -10,7 +11,7 @@ import { createWorkspaceService } from './services/workspaces.js';
  * and, when provided, the Next.js request handler for every other path.
  * Tests call this without Next to exercise the real API and realtime server.
  */
-export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHandler, logger = console }) {
+export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHandler, logger = defaultLogger }) {
   // Realtime hooks are wired after the collab server exists (services need them).
   const realtimeRef = {};
   const realtime = {

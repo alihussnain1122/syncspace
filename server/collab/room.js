@@ -213,7 +213,7 @@ export class Room {
     if (this.emptyTimer) clearTimeout(this.emptyTimer);
     if (this.persistence) {
       if (!discard && this.persistence.hasPending) {
-        this.logger.error?.(`[collab] room ${this.key} destroyed with unsaved updates`);
+        this.logger.error?.('collab.unsaved_on_destroy', 'Room destroyed with unsaved updates', { room: this.key });
       }
       await this.persistence.disable();
     }

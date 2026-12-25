@@ -32,3 +32,20 @@ describe('registration configuration', () => {
     }
   });
 });
+
+describe('log level configuration', () => {
+  it('defaults to info', () => {
+    expect(load({}).logLevel).toBe('info');
+    expect(load(production).logLevel).toBe('info');
+  });
+
+  it('accepts debug, info, warn and error', () => {
+    for (const value of ['debug', 'info', 'warn', 'error']) expect(load({ LOG_LEVEL: value }).logLevel).toBe(value);
+  });
+
+  it('rejects unknown levels instead of guessing', () => {
+    for (const value of ['verbose', 'INFO', 'trace']) {
+      expect(() => load({ LOG_LEVEL: value })).toThrow(/LOG_LEVEL must be one of: debug, info, warn, error/);
+    }
+  });
+});

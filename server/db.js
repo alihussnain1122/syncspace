@@ -1,4 +1,5 @@
 import { MongoClient } from 'mongodb';
+import { defaultLogger } from './lib/logger.js';
 
 // Owns the MongoDB connection and collection handles.
 //
@@ -18,7 +19,7 @@ const COLLECTIONS = {
   docUpdates: 'doc_updates',
 };
 
-export async function connectDatabase(uri, { logger = console, healthIntervalMs = 3000 } = {}) {
+export async function connectDatabase(uri, { logger = defaultLogger, healthIntervalMs = 3000 } = {}) {
   const options = { serverSelectionTimeoutMS: 3000, connectTimeoutMS: 3000, maxPoolSize: 20 };
   let client = new MongoClient(uri, options);
   let closed = false;
@@ -76,7 +77,7 @@ export async function connectDatabase(uri, { logger = console, healthIntervalMs 
     const ok = await ping();
     if (closed) return;
     if (ok) {
-      if (!healthy) logger.log?.('[db] connected to MongoDB');
+      if (!healthy) logger.info?.('db.connected', 'Connected to MongoDB');
       healthy = true;
       warned = false;
       if (!indexesDone) {
@@ -85,11 +86,11 @@ export async function connectDatabase(uri, { logger = console, healthIntervalMs 
           indexesDone = true;
           resolveIndexed();
         } catch (err) {
-          logger.warn?.(`[db] index creation failed: ${err.message}`);
+          logger.warn?.('db.index_failed', 'Index creation failed', { err });
         }
       }
     } else {
-      if (!warned) logger.warn?.('[db] MongoDB unreachable; retrying every few seconds');
+      if (!warned) logger.warn?.('db.unreachable', 'MongoDB unreachable; retrying every few seconds');
       warned = true;
       healthy = false;
       replaceClient();

@@ -6,6 +6,7 @@ import {
   COLLAB_PATH,
 } from '../../src/shared/protocol.js';
 import { colorForUser } from '../../src/shared/colors.js';
+import { defaultLogger } from '../lib/logger.js';
 import { isDatabaseUnavailable } from '../db.js';
 import { parseCookies, toObjectId } from '../lib/http-utils.js';
 import { MAX_CONNECTIONS_PER_ROOM, Room } from './room.js';
@@ -22,7 +23,7 @@ const HEARTBEAT_MS = 30_000;
  *   /collab/file/<fileId>            shared Y.Doc for one file
  *   /collab/workspace/<workspaceId>  workspace presence + tree notifications
  */
-export function createCollabServer({ db, auth, config, logger = console }) {
+export function createCollabServer({ db, auth, config, logger = defaultLogger }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   const rooms = new Map();
 
@@ -109,7 +110,7 @@ export function createCollabServer({ db, auth, config, logger = console }) {
     try {
       result = await authorize(req);
     } catch (err) {
-      if (!isDatabaseUnavailable(err)) logger.error?.('[collab] upgrade error', err);
+      if (!isDatabaseUnavailable(err)) logger.error?.('collab.upgrade_failed', 'WebSocket upgrade failed', { err });
       return reject(socket, 503, 'Service Unavailable');
     }
     if (!result.ok) return reject(socket, result.status, result.text);
@@ -118,7 +119,7 @@ export function createCollabServer({ db, auth, config, logger = console }) {
     try {
       await room.load();
     } catch (err) {
-      logger.error?.(`[collab] failed to load ${result.key}: ${err.message}`);
+      logger.error?.('collab.load_failed', 'Failed to load room', { room: result.key, err });
       return reject(socket, 503, 'Service Unavailable');
     }
     if (room.destroyed) {
@@ -142,7 +143,7 @@ export function createCollabServer({ db, auth, config, logger = console }) {
         try {
           room.handleMessage(conn, new Uint8Array(data));
         } catch (err) {
-          logger.warn?.(`[collab] bad message on ${room.key}: ${err.message}`);
+          logger.warn?.('collab.bad_message', 'Malformed collaboration message', { room: room.key, err });
           ws.close(1003, 'Malformed message');
         }
       });

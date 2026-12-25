@@ -1,6 +1,6 @@
 # SyncSpace Phase 2 roadmap
 
-Status: **revision 4. All decisions final (including Q8, Q9, Q11, Q12, Q13). Implementation: M1-T1 done and verified on GitHub; all other tasks not started (see "Implementation status" below).** Companion documents: [PHASE_2_ARCHITECTURE.md](PHASE_2_ARCHITECTURE.md) (design, migration and rollback) and [PHASE_2_DECISIONS.md](PHASE_2_DECISIONS.md) (decision record and open questions).
+Status: **revision 4. All decisions final (including Q8, Q9, Q11, Q12, Q13). Implementation: M1-T1 done and verified on GitHub; M1-T2 done and verified locally; all other tasks not started (see "Implementation status" below).** Companion documents: [PHASE_2_ARCHITECTURE.md](PHASE_2_ARCHITECTURE.md) (design, migration and rollback) and [PHASE_2_DECISIONS.md](PHASE_2_DECISIONS.md) (decision record and open questions).
 
 Baseline: Phase 1 at commit `e0a9f23`. It passes 104 Vitest tests and 2 Playwright specs (production and dev). See [PHASE_1_REPORT.md](PHASE_1_REPORT.md).
 
@@ -93,6 +93,7 @@ M7 Security & accounts (needs M1 CSP report data, M4 permissions)
 | Task | Status | Notes |
 | --- | --- | --- |
 | M1-T1 | **Done — verified on GitHub** (commit `7f0bd3e`) | See "M1-T1 implementation notes" below; limitations listed there |
+| M1-T2 | **Done — verified locally** (GitHub CI runs on the commit that adds this line) | See "M1-T2 implementation notes" below |
 | All other tasks | Not started | — |
 
 ### M1. Engineering baseline (S, about 1 week)
@@ -165,10 +166,54 @@ No application code or existing test changed.
 - **The intermittent `ide-shell` test is still unresolved** (see below). It did not fail in CI.
 
 **Flakiness observed locally during M1-T1 (recorded, not fixed; outside M1-T1's scope):**
-- The Vitest startup failure ("Cannot read properties of undefined (reading 'config')", reported as "no tests") appeared in 3 consecutive single-file runs right after editing `scripts/ci/check-vitest-report.js`, then cleared without any change. Controlled runs with `fsModuleCache` on and off, after edits to the test file and to the module it imports, all passed. That hypothesis is unconfirmed and the root cause is unknown. The guard turns this failure into a red CI run instead of a false pass.
+- The Vitest startup failure ("Cannot read properties of undefined (reading 'config')", reported as "no tests") appeared in 3 consecutive single-file runs right after editing `scripts/ci/check-vitest-report.js`, then cleared without any change. Controlled runs with `fsModuleCache` on and off, after edits to the test file and to the module it imports, all passed. That hypothesis is unconfirmed. The guard turns this failure into a red CI run instead of a false pass. **Root cause found during M1-T2** (see the M1-T2 notes): the lower-case drive letter in the working directory.
 - `tests/frontend/ide-shell.test.jsx` › "reflects honest connection states and unlocks editing after sync" failed once in a full-suite run (`expected 'connecting' to be 'syncing'`, line 125). It passed in 8 of 8 isolated runs and in 2 of 2 later full-suite runs. The test asserts synchronously right after `act()`, and under load the indicator can still show the earlier state. The likely cause is test timing (unconfirmed). If it recurs in CI, fix it in a separate task. Do not weaken the assertion or add a retry.
 
 `actionlint` was not run (not installed; downloading it was out of scope).
+
+#### M1-T2 implementation notes
+
+**Files:**
+- New `server/lib/logger.js`: an in-house logger with no dependency (D2-3).
+- All server log call sites converted: `server.js`, `server/db.js`, `server/collab/server.js`, `server/collab/room.js`, `server/collab/persistence.js`, `server/http/app.js`.
+- `server/create-server.js` now defaults to the structured logger.
+- `LOG_LEVEL` added in `server/config.js`, `.env.example` and the README variable table.
+- Tests: new `tests/unit/logger.test.js` (19 tests); 3 `LOG_LEVEL` tests in `tests/unit/config.test.js`.
+
+**Design:**
+- **Records:** one JSON object per line on stdout: `{ time, level, msg, event?, ...context, ...fields }`.
+- **Call forms:** `logger.warn('db.unreachable', 'MongoDB unreachable', fields)` (event, message, fields), and the console-style `logger.error(msg, err)` is still accepted. The optional `logger.x?.()` interface is unchanged, so the test harness's `quietLogger` works without edits. `child(bindings)` adds context such as `reqId` or `room`; generating `reqId` is M1-T3.
+- **Controlled fields:** `time`, `level`, `msg` and `event` are set only by the logger. Colliding keys from fields or context are renamed (`_time`, `_level`, `_msg`, `_event`). `event` must match `^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$`; otherwise it is written as `log.invalid_event_name`, so line breaks or other injected text can't appear in it.
+- **Redaction** runs on the final assembled record (context merged with call fields). It matches key names case- and separator-insensitively:
+  - names containing password, passwd, secret, token, cookie, authorization, credential, apikey, privatekey, session, awareness or email;
+  - names exactly equal to auth, text, content, contents, body, update, updates, doc, document, state or states.
+- **Value masking** in every string, including `msg`, error messages and stacks: `scheme://user:pass@` becomes `scheme://[REDACTED]@`, and email addresses become `[EMAIL]` (for example in MongoDB duplicate-key messages). Long strings are cut to 2,000 characters before masking, and the token crossing the cut is dropped, so half a credential cannot remain.
+- **Errors keep only** `name`, `message`, `code` and `stack` (architecture §5). `cause` is never serialized, because it can hold arbitrary data or a nested error with sensitive text. Driver extras such as `errInfo` or `command`, which can contain document data, are dropped. This replaces the Phase 1 API error handler's logging of the whole error object; that handler now logs only the method and the route *pattern* (never the raw path or query string).
+- **Robustness:** handles circular references, throwing getters, hostile proxies, depth (6), arrays (20 items), keys (50), BigInt, Map/Set, binary data (logged only as a byte count) and ObjectIds (logged as hex). If a record still cannot be serialized, the fallback line is built only from literals, so it is valid JSON. A failing output stream is ignored. The logger never throws.
+- **Messages are constants.** No call site interpolates values into `msg`; ids, attempts and errors go in fields.
+
+**Verified locally** (Windows 11, Node 24.14.1, run from `D:\syncspace`):
+- targeted logger and config tests: 26/26;
+- **mutation check:** with key redaction disabled, the 3 redaction tests fail; with the file restored byte for byte, they pass;
+- lint passes;
+- full Vitest with the CI command: 136/136 across 13 files, guard passed;
+- production build passes;
+- production E2E: 2/2;
+- **smoke test of `server.js`:**
+  - an invalid `LOG_LEVEL` produces one `server.config_invalid` JSON line;
+  - an unreachable MongoDB URI with a fake password produces `db.unreachable` and `server.ready` JSON lines, and the password appears nowhere in the output.
+
+**Finding: root cause of the Vitest startup failure (Q10):**
+- "Cannot read properties of undefined (reading 'config')" / "no tests" occurs **deterministically when the working directory's drive letter is lower case** (`d:\syncspace`, which Git Bash produces with `cd /d/...`). It passes with `D:\syncspace`: 4 of 4 runs each way, on unchanged files.
+- This explains the earlier "intermittent" failures and why it has never appeared on Linux CI, where paths have no drive letter.
+- Not fixed in M1-T2. Local workaround: run tests from a shell whose working directory uses an upper-case drive letter. Q10 can be closed as "not a Linux CI issue" once you accept this finding.
+
+**Limitations:**
+- Next.js's own startup output is still plain text.
+- The CLI scripts in `scripts/` and browser `console` output are unchanged; they are out of scope.
+- Redaction is key-based plus URI and email masking. A secret placed in a non-sensitive key or in free text (other than a URI or email) would not be masked, so call sites must pass only ids and errors, as they do now.
+- Development logs are JSON too (no pretty printer, per D2-3).
+- Not yet run on GitHub CI.
 
 ### M2. Data safety and deletion lifecycle (L, about 2.5–3 weeks)
 

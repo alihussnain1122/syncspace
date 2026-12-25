@@ -1,6 +1,7 @@
 import express from 'express';
 import { isDatabaseUnavailable } from '../db.js';
 import { HttpError } from '../lib/errors.js';
+import { defaultLogger } from '../lib/logger.js';
 import { createRateLimiter, parseCookies, serializeCookie } from '../lib/http-utils.js';
 import { publicUser } from '../services/auth.js';
 
@@ -8,7 +9,7 @@ import { publicUser } from '../services/auth.js';
  * REST API mounted at /api. All handlers derive the acting user from the
  * session cookie; user/workspace ids in bodies are never trusted for authz.
  */
-export function createApiApp({ db, config, auth, workspaces, logger = console }) {
+export function createApiApp({ db, config, auth, workspaces, logger = defaultLogger }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', false);
@@ -166,7 +167,8 @@ export function createApiApp({ db, config, auth, workspaces, logger = console })
     if (isDatabaseUnavailable(err)) {
       return res.status(503).json({ error: { code: 'database_unavailable', message: 'The database is unavailable. Please try again shortly.' } });
     }
-    logger.error?.('[api] unhandled error', err);
+    // Route pattern only (no raw path or query string), and the error through the logger's allow-list.
+    logger.error?.('api.unhandled_error', 'Unhandled API error', { method: req.method, route: req.route?.path, err });
     res.status(500).json({ error: { code: 'internal_error', message: 'Something went wrong on the server.' } });
   });
 
