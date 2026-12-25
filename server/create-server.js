@@ -2,6 +2,7 @@ import http from 'node:http';
 import { COLLAB_PATH } from '../src/shared/protocol.js';
 import { createCollabServer } from './collab/server.js';
 import { createApiApp } from './http/app.js';
+import { trackHttpRequest, trackUpgrade } from './http/request-log.js';
 import { defaultLogger } from './lib/logger.js';
 import { createAuthService } from './services/auth.js';
 import { createWorkspaceService } from './services/workspaces.js';
@@ -27,7 +28,10 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
 
   const api = createApiApp({ db, config, auth, workspaces, logger });
 
+  const tracking = { logger, trustProxy: config.trustProxy === true };
+
   const server = http.createServer((req, res) => {
+    trackHttpRequest(req, res, tracking);
     if (req.url === '/api' || req.url.startsWith('/api/')) return api(req, res);
     if (nextHandler) return nextHandler(req, res);
     res.statusCode = 404;
@@ -35,15 +39,18 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
   });
 
   server.on('upgrade', (req, socket, head) => {
+    const finish = trackUpgrade(req, tracking);
     const { pathname } = new URL(req.url, 'http://localhost');
     if (pathname === COLLAB_PATH || pathname.startsWith(`${COLLAB_PATH}/`)) {
-      collab.handleUpgrade(req, socket, head);
+      collab.handleUpgrade(req, socket, head).then(finish, () => finish(500));
     } else if (nextUpgradeHandler) {
-      // Next.js dev server uses a websocket for hot reloading.
+      // Next.js dev server uses a websocket for hot reloading (status not observable: logged as 101).
+      finish(101);
       nextUpgradeHandler(req, socket, head);
     } else {
       // Reject cleanly rather than dropping the connection.
-      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      socket.end(`HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\nX-Request-Id: ${req.id}\r\n\r\n`);
+      finish(404);
     }
   });
 

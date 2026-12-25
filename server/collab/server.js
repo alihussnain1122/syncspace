@@ -26,6 +26,10 @@ const HEARTBEAT_MS = 30_000;
 export function createCollabServer({ db, auth, config, logger = defaultLogger }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   const rooms = new Map();
+  // Echo the request id (M1-T3) in the 101 response; ids are validated or generated, so header-safe.
+  wss.on('headers', (headers, req) => {
+    if (req.id) headers.push(`X-Request-Id: ${req.id}`);
+  });
 
   function getRoom(key, init) {
     let room = rooms.get(key);
@@ -56,10 +60,13 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger })
     await room.destroy();
   }
 
-  function reject(socket, status, text) {
-    if (socket.destroyed) return;
-    socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n`);
+  // Returns the status for the access log; 499 when the client already went away.
+  function reject(socket, status, text, reqId) {
+    if (socket.destroyed) return 499;
+    const idHeader = reqId ? `X-Request-Id: ${reqId}\r\n` : '';
+    socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n${idHeader}\r\n`);
     socket.destroy();
+    return status;
   }
 
   async function authorize(req) {
@@ -104,34 +111,36 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger })
     };
   }
 
+  /** Resolves with the final HTTP status (101 on success) for the access log. */
   async function handleUpgrade(req, socket, head) {
     socket.on('error', () => socket.destroy());
+    const log = req.log ?? logger;
     let result;
     try {
       result = await authorize(req);
     } catch (err) {
-      if (!isDatabaseUnavailable(err)) logger.error?.('collab.upgrade_failed', 'WebSocket upgrade failed', { err });
-      return reject(socket, 503, 'Service Unavailable');
+      if (!isDatabaseUnavailable(err)) log.error?.('collab.upgrade_failed', 'WebSocket upgrade failed', { err });
+      return reject(socket, 503, 'Service Unavailable', req.id);
     }
-    if (!result.ok) return reject(socket, result.status, result.text);
+    if (!result.ok) return reject(socket, result.status, result.text, req.id);
 
     let room = getRoom(result.key, result.init);
     try {
       await room.load();
     } catch (err) {
-      logger.error?.('collab.load_failed', 'Failed to load room', { room: result.key, err });
-      return reject(socket, 503, 'Service Unavailable');
+      log.error?.('collab.load_failed', 'Failed to load room', { room: result.key, err });
+      return reject(socket, 503, 'Service Unavailable', req.id);
     }
     if (room.destroyed) {
       room = getRoom(result.key, result.init);
       try {
         await room.load();
       } catch {
-        return reject(socket, 503, 'Service Unavailable');
+        return reject(socket, 503, 'Service Unavailable', req.id);
       }
     }
-    if (room.conns.size >= MAX_CONNECTIONS_PER_ROOM) return reject(socket, 503, 'Service Unavailable');
-    if (socket.destroyed) return;
+    if (room.conns.size >= MAX_CONNECTIONS_PER_ROOM) return reject(socket, 503, 'Service Unavailable', req.id);
+    if (socket.destroyed) return 499;
 
     wss.handleUpgrade(req, socket, head, (ws) => {
       const conn = { ws, ...result.conn, controlledIds: new Set(), alive: true };
@@ -151,6 +160,7 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger })
       ws.on('error', () => ws.terminate());
       room.addConnection(conn);
     });
+    return 101;
   }
 
   const heartbeat = setInterval(() => {

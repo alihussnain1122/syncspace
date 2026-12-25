@@ -49,3 +49,12 @@ describe('log level configuration', () => {
     }
   });
 });
+
+describe('trust proxy configuration', () => {
+  it('defaults to false and accepts only "true" or "false"', () => {
+    expect(load({}).trustProxy).toBe(false);
+    expect(load({ TRUST_PROXY: 'true' }).trustProxy).toBe(true);
+    expect(load({ TRUST_PROXY: 'false' }).trustProxy).toBe(false);
+    expect(() => load({ TRUST_PROXY: '1' })).toThrow(/TRUST_PROXY must be "true" or "false"/);
+  });
+});

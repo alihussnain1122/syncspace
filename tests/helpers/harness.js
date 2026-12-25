@@ -36,13 +36,13 @@ export function testConfig(mongoUri, overrides = {}) {
 }
 
 /** Starts the real API + collaboration server (without Next.js) on a random port. */
-export async function startServer(mongoUri, { dbName = 'syncspace-test', configOverrides, waitForIndexes = true, port: fixedPort = 0 } = {}) {
+export async function startServer(mongoUri, { dbName = 'syncspace-test', configOverrides, waitForIndexes = true, port: fixedPort = 0, logger = quietLogger } = {}) {
   const name = process.env.TEST_MONGODB_URI ? `t-${RUN_ID}-${dbName}` : dbName;
   const uri = withDatabase(mongoUri, name);
   const config = testConfig(uri, configOverrides);
   const db = await connectDatabase(uri, { logger: quietLogger });
   if (waitForIndexes) await db.whenIndexed();
-  const app = createSyncSpaceServer({ config, db, logger: quietLogger });
+  const app = createSyncSpaceServer({ config, db, logger });
   await new Promise((resolve) => app.server.listen(fixedPort, '127.0.0.1', resolve));
   const { port } = app.server.address();
   const baseUrl = `http://127.0.0.1:${port}`;

@@ -94,6 +94,7 @@ M7 Security & accounts (needs M1 CSP report data, M4 permissions)
 | --- | --- | --- |
 | M1-T1 | **Done — verified on GitHub** (commit `7f0bd3e`) | See "M1-T1 implementation notes" below; limitations listed there |
 | M1-T2 | **Done — verified locally** (GitHub CI runs on the commit that adds this line) | See "M1-T2 implementation notes" below |
+| M1-T3 | **Done — verified locally** | Request id (`X-Request-Id`, proxy id only with `TRUST_PROXY=true`), one `http.request` / `ws.upgrade` line per request with route pattern, status and duration; raw paths and query strings are never logged. `tests/integration/observability.test.js` |
 | All other tasks | Not started | — |
 
 ### M1. Engineering baseline (S, about 1 week)

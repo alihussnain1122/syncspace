@@ -48,6 +48,12 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
   }
   const allowRegistration = registrationSetting === undefined ? !production : registrationSetting === 'true';
 
+  const proxySetting = env.TRUST_PROXY;
+  if (proxySetting !== undefined && proxySetting !== 'true' && proxySetting !== 'false') {
+    errors.push('TRUST_PROXY must be "true" or "false".');
+  }
+  const trustProxy = proxySetting === 'true';
+
   const logLevel = env.LOG_LEVEL || 'info';
   if (!LOG_LEVELS.includes(logLevel)) errors.push(`LOG_LEVEL must be one of: ${LOG_LEVELS.join(', ')}.`);
 
@@ -69,5 +75,6 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
     cookieName: cookieSecure ? '__Host-ss_session' : 'ss_session',
     allowRegistration,
     logLevel,
+    trustProxy,
   };
 }

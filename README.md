@@ -61,6 +61,7 @@ npm run db:up               # starts MongoDB 7 in Docker on 127.0.0.1:27017 (not
 | `COOKIE_SECURE` | `false` in dev, `true` in prod | Production refuses `false` |
 | `ALLOW_REGISTRATION` | `true` in dev, `false` in prod | Enforced by the API (`POST /api/auth/register` returns 403 when disabled; sign-in is unaffected). Set `true` explicitly to allow sign-ups in production. Any value other than `true`/`false` is rejected at startup |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`; anything else is rejected at startup. Server logs are one JSON object per line on stdout (`time`, `level`, `msg`, `event`, context). Cookies, tokens, passwords, sessions, document text, awareness data, Yjs updates and email addresses are redacted |
+| `TRUST_PROXY` | `false` | `true` only behind your own reverse proxy: its `X-Request-Id` is then reused (if well formed) instead of a generated id. Every response echoes the id in `X-Request-Id`, and each HTTP request and WebSocket upgrade writes one access-log line (route pattern, status, duration; never raw paths or query strings) |
 
 ## Run
 

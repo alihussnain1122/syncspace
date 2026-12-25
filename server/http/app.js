@@ -168,7 +168,7 @@ export function createApiApp({ db, config, auth, workspaces, logger = defaultLog
       return res.status(503).json({ error: { code: 'database_unavailable', message: 'The database is unavailable. Please try again shortly.' } });
     }
     // Route pattern only (no raw path or query string), and the error through the logger's allow-list.
-    logger.error?.('api.unhandled_error', 'Unhandled API error', { method: req.method, route: req.route?.path, err });
+    (req.log ?? logger).error?.('api.unhandled_error', 'Unhandled API error', { method: req.method, route: req.route?.path, err });
     res.status(500).json({ error: { code: 'internal_error', message: 'Something went wrong on the server.' } });
   });
 
