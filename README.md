@@ -27,34 +27,36 @@ Yjs, presence, and MongoDB persistence with an accurate save indicator.
 
 - Node.js 20.9 or newer (developed on Node 24)
 - npm 10 or newer
-- MongoDB, through either option:
-  - Docker Desktop, using the included `docker-compose.yml`, or
-  - an existing local `mongod` (for example on `127.0.0.1:27017`); set `MONGODB_URI` if it lives elsewhere
+- MongoDB **running as a replica set** (transactions need one; the server refuses to start against a standalone `mongod` and prints how to fix it), through either option:
+  - Docker Desktop, using the included `docker-compose.yml` (a single-node replica set `rs0`, initiated automatically), or
+  - an existing local `mongod` started with `--replSet rs0` (or `replication.replSetName: rs0` in `mongod.conf`) and initiated once with `mongosh --eval "rs.initiate()"`; set `MONGODB_URI` if it lives elsewhere
 
 > **Docker status:** `docker compose config` validates the compose file, but the
 > full `npm run db:up` startup (pulling `mongo:7` and running the container) has
-> **not** been verified for Phase 1. All database tests ran against a real
-> `mongod` 8.3 binary started by `mongodb-memory-server`. If Docker is
-> unavailable or slow, use an existing local MongoDB instead.
+> **not** been verified: on the development machine the image download stalled
+> (see `docs/PHASE_2_REPORT.md`). The same replica-set flags, init logic and
+> connection string were verified against a real `mongod` 8.3 binary. If Docker
+> is unavailable or slow, use an existing local MongoDB replica set instead.
 
-The automated tests don't need Docker. They download a MongoDB binary through
-`mongodb-memory-server` on the first run.
+The automated tests don't need Docker. They start an in-memory single-node
+replica set through `mongodb-memory-server`, which downloads a MongoDB binary
+on the first run.
 
 ## Setup
 
 ```bash
 npm install
 cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
-npm run db:up               # starts MongoDB 7 in Docker on 127.0.0.1:27017 (not verified; see above)
-# or, with an existing MongoDB: set MONGODB_URI in .env, e.g.
-# MONGODB_URI=mongodb://127.0.0.1:27017/syncspace
+npm run db:up               # starts a MongoDB 7 replica set (rs0) in Docker on 127.0.0.1:27017 (not verified; see above)
+# or, with an existing replica set: set MONGODB_URI in .env, e.g.
+# MONGODB_URI=mongodb://127.0.0.1:27017/syncspace?replicaSet=rs0
 ```
 
 `.env.example` lists every variable. The defaults work for local development.
 
 | Variable | Default (dev) | Notes |
 | --- | --- | --- |
-| `MONGODB_URI` | `mongodb://127.0.0.1:27017/syncspace` | Required in production |
+| `MONGODB_URI` | `mongodb://127.0.0.1:27017/syncspace?replicaSet=rs0` | Required in production |
 | `PORT` | `3000` | |
 | `APP_ORIGIN` | `http://localhost:3000` | The API and WebSocket server reject writes and upgrades from any other origin. Required in production |
 | `SESSION_TTL_DAYS` | `7` | |
@@ -112,20 +114,22 @@ The top bar and status bar show the active file's state:
 ## Tests
 
 ```bash
-npm test                    # Vitest: unit, integration (real server + in-memory MongoDB), frontend
+npm test                    # Vitest: unit, integration (real server + in-memory MongoDB replica set), frontend
 npm run lint                # ESLint (next/core-web-vitals)
 npx playwright install chromium   # first time only
-npm run test:e2e            # Playwright: two-browser collaboration + responsive layout (starts its own server + in-memory MongoDB)
+npm run test:e2e            # Playwright: two-browser collaboration + responsive layout (starts its own server + in-memory MongoDB replica set)
 ```
 
-The first test run needs a MongoDB binary. On Windows the official archive is ~925 MB; `npm run test:fetch-mongod` downloads only `mongod.exe` from it (~33 MB, CRC-32 verified, retried in 2 MB chunks) into the cache mongodb-memory-server uses. To use an existing MongoDB (local install, or the docker compose service) instead:
+The first test run needs a MongoDB binary. On Windows the official archive is ~925 MB; `npm run test:fetch-mongod` downloads only `mongod.exe` from it (~33 MB, CRC-32 verified, retried in 2 MB chunks) into the cache mongodb-memory-server uses. To use an existing MongoDB replica set (local install, or the docker compose service) instead:
 
 ```bash
 npm run test:fetch-mongod   # Windows only; elsewhere the library's own download is small
-npm run db:up               # or skip this and point at any running MongoDB
-TEST_MONGODB_URI=mongodb://127.0.0.1:27017 npm test          # each run uses fresh, uniquely named databases
-E2E_MONGODB_URI=mongodb://127.0.0.1:27017 E2E_CHANNEL=chrome npm run test:e2e   # E2E_CHANNEL=chrome uses installed Chrome
+npm run db:up               # or skip this and point at any running replica set
+TEST_MONGODB_URI=mongodb://127.0.0.1:27017/?replicaSet=rs0 npm test          # each run uses fresh, uniquely named databases
+E2E_MONGODB_URI=mongodb://127.0.0.1:27017/?replicaSet=rs0 E2E_CHANNEL=chrome npm run test:e2e   # E2E_CHANNEL=chrome uses installed Chrome
 ```
+
+Tests use MongoDB 8.3 by default; docker compose runs MongoDB 7. To run the suite on MongoDB 7: `MONGOMS_VERSION=7.0.41 npm run test:fetch-mongod`, then `MONGOMS_VERSION=7.0.41 npm test`.
 
 **Current verification status:** lint, production build and all 115 Vitest tests (76 unit/frontend + 39 integration against a real `mongod` via mongodb-memory-server) pass locally, and both Playwright specs (two-browser collaboration, responsive layout at 1440/1024/768/390 px) pass against the production build. Phase 1 results (including 3 of 3 dev-server E2E runs) are in [docs/PHASE_1_REPORT.md](docs/PHASE_1_REPORT.md). The Docker startup path (`npm run db:up`) has not been verified; only `docker compose config` was checked.
 

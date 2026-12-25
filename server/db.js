@@ -10,6 +10,24 @@ import { defaultLogger } from './lib/logger.js';
 // client after a failed ping. While the database is unreachable operations
 // fail fast and are surfaced to clients as 503.
 
+// Phase 2 requires a replica set (D2-1, architecture §9.3): transactions need one.
+export const REPLICA_SET_REMEDIATION = [
+  'MongoDB is running as a standalone server, but SyncSpace requires a single-node replica set (rs0) for transactions.',
+  'Docker: run `npm run db:up` (the compose file starts mongod with --replSet rs0 and initiates it) and use',
+  '  MONGODB_URI=mongodb://127.0.0.1:27017/syncspace?replicaSet=rs0',
+  'Local mongod: set `replication.replSetName: rs0` in mongod.conf (or start it with --replSet rs0), restart it,',
+  '  run `mongosh --eval "rs.initiate()"` once, and add ?replicaSet=rs0 to MONGODB_URI.',
+  'See README.md, "Prerequisites".',
+].join('\n');
+
+export class ReplicaSetRequiredError extends Error {
+  constructor() {
+    super(REPLICA_SET_REMEDIATION);
+    this.name = 'ReplicaSetRequiredError';
+    this.code = 'REPLICA_SET_REQUIRED';
+  }
+}
+
 const COLLECTIONS = {
   users: 'users',
   sessions: 'sessions',
@@ -20,7 +38,14 @@ const COLLECTIONS = {
   schemaMigrations: 'schema_migrations',
 };
 
-export async function connectDatabase(uri, { logger = defaultLogger, healthIntervalMs = 3000 } = {}) {
+/**
+ * @param {string} uri
+ * @param {object} [opts]
+ * @param {boolean} [opts.requireReplicaSet] refuse a standalone server: connectDatabase rejects with
+ *   ReplicaSetRequiredError if the first connection finds one; if MongoDB only becomes reachable later,
+ *   `onReplicaSetRequired(err)` is called instead (the server exits).
+ */
+export async function connectDatabase(uri, { logger = defaultLogger, healthIntervalMs = 3000, requireReplicaSet = false, onReplicaSetRequired = () => {} } = {}) {
   const options = { serverSelectionTimeoutMS: 3000, connectTimeoutMS: 3000, maxPoolSize: 20 };
   let client = new MongoClient(uri, options);
   let closed = false;
@@ -72,6 +97,22 @@ export async function connectDatabase(uri, { logger = defaultLogger, healthInter
     resolveIndexed = r;
   });
   let indexesDone = false;
+  let topologyChecked = !requireReplicaSet;
+  let topologyError = null;
+  let initialCheckDone = false;
+
+  async function checkTopology() {
+    try {
+      const hello = await client.db().admin().command({ hello: 1 });
+      topologyChecked = true;
+      if (!hello.setName) {
+        topologyError = new ReplicaSetRequiredError();
+        if (initialCheckDone) onReplicaSetRequired(topologyError);
+      }
+    } catch {
+      /* transient: checked again on the next successful ping */
+    }
+  }
 
   async function check() {
     if (closed) return;
@@ -81,6 +122,8 @@ export async function connectDatabase(uri, { logger = defaultLogger, healthInter
       if (!healthy) logger.info?.('db.connected', 'Connected to MongoDB');
       healthy = true;
       warned = false;
+      if (!topologyChecked) await checkTopology();
+      if (topologyError) return;
       if (!indexesDone) {
         try {
           await ensureIndexes();
@@ -99,6 +142,12 @@ export async function connectDatabase(uri, { logger = defaultLogger, healthInter
   }
 
   await check();
+  initialCheckDone = true;
+  if (topologyError) {
+    closed = true;
+    await client.close().catch(() => {});
+    throw topologyError;
+  }
   const monitor = setInterval(check, healthIntervalMs);
   monitor.unref?.();
 

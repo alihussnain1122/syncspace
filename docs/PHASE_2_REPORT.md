@@ -66,3 +66,72 @@ unable to get image 'mongo:7': failed to connect to the docker API at npipe:////
 - `docker compose config --quiet` succeeds, so the compose file is valid.
 - The container start itself remains **unverified**. It needs Docker Desktop running; rerun `npm run db:up` and replace this result.
 
+**Re-run with Docker Desktop running (2026-12-25, same versions; `docker info` responsive, 8 CPUs, 3.7 GiB VM memory): failed, because the `mongo:7` image download stalls.**
+
+- `docker compose up -d mongo` started pulling `mongo:7` and was still running after 10 minutes, with no `mongo` image and no container created.
+- A separate `docker pull mongo:7`, attached for 45 s and then (after stopping the first pull) for 180 s fresh, never got past this:
+
+  ```
+  7: Pulling from library/mongo
+  97cc3d80e1d9: Pulling fs layer
+  d738b2b81e3f: Pulling fs layer
+  ```
+
+  The manifest resolves, but not one byte of a layer downloads.
+- From the Windows host, `https://registry-1.docker.io/v2/` answers 401 in 6.5 s and the blob CDN answers in 8.4 s, so the registry is reachable but slow. Docker Desktop routes the engine's traffic through its internal proxy (`http.docker.internal:3128`); the stall is between that proxy and the CDN. Docker Desktop's network settings were not changed (system setting).
+- Port 27017 was free, and the user's other containers were left alone.
+- **Result: the container start is still unverified, now blocked by the image download, not the daemon.** The same flags and init logic were verified outside Docker; see M2-T1.
+
+## M2-T1: replica-set spike (Q6, Q7)
+
+**Docker Desktop (Q6): blocked by the image download.** See the M1-T9 re-run above: `mongo:7` never downloads on this machine, so the compose replica set has not run in Docker. The compose file validates (`docker compose config --quiet`).
+
+**The same setup, verified against a real `mongod` (8.3.16, the mongodb-memory-server default, and 7.0.41, the newest 7.0 patch, which is what `mongo:7` tracks).** Started with the compose flags (`--replSet rs0`, bound to `127.0.0.1` on a spare port) and driven by a script that repeats each step of the compose setup:
+
+| Step | Result |
+|---|---|
+| Idempotent init (`replSetGetStatus`; `replSetInitiate` only on `NotYetInitialized`), run twice | First run: `initiated`, `ok: 1`. Second run: `already-initiated`, `ok: 1` |
+| Connect with `?replicaSet=rs0` (member host `127.0.0.1:<port>`) | `hello.setName = rs0`, `isWritablePrimary = true` |
+| `rs.status().ok` | `1`, member `PRIMARY` |
+| `withTransaction` across two collections | Both writes committed |
+| `withTransaction` that throws after a write | Error surfaced, write absent (rolled back) |
+| `server.js` against the replica set | Events `db.connected`, `migration.none`, `server.ready`; `GET /api/health` → `200 {"ok":true,"database":"up"}` |
+
+Every row gave the same result on 7.0.41 and on 8.3.16.
+
+**Decision (Q6): member host `127.0.0.1:27017`, connection string `mongodb://127.0.0.1:27017/syncspace?replicaSet=rs0`.**
+
+- Inside the container `127.0.0.1:27017` is mongod itself, so `rs.initiate` accepts it. On the host it is the published port (still bound to `127.0.0.1` only).
+- `127.0.0.1` rather than the default `localhost` from Q6: the driver connects to the member host it discovers. On Windows, `localhost` can resolve to `::1` first, while the published port listens on IPv4 only.
+- `?replicaSet=rs0` rather than `directConnection=true`: it is the standard replica-set connection and matches production. `directConnection=true` is only needed for clients in other containers, which cannot reach `127.0.0.1:27017`; none exist today.
+- The compose healthcheck initiates the set on first start, and on later starts only reports health (healthy once the member is `PRIMARY`).
+- Rollback (architecture §9.3): remove `command:` from the compose file and `?replicaSet=rs0` from the URI. Data in the volume is kept.
+
+**`MongoMemoryReplSet` (Q7): fits.**
+
+- One single-node instance on Windows: 201 MB of disk (mostly the WiredTiger journal), 174 MB RAM, 1.6 s to start.
+- The full Vitest run starts one per integration file (6 files, plus one standalone server in the replica-set file), so the peak is about 1.4 GB of temp disk.
+- On this machine C: has under 1 GB free, so tests must keep `TEMP`/`TMP` on D: (as all runs here do). GitHub's runners have far more space.
+- Integration files did not need to run serially.
+- **MongoDB 7 compatibility:** with `MONGOMS_VERSION=7.0.41` (only `mongod.exe` fetched by `npm run test:fetch-mongod`, 26 MB), the in-memory replica set reports `buildInfo.version` 7.0.41. The full Vitest suite passes 189/189 with the CI report guard, and the spike above passes unchanged.
+- **Why tests are not pinned to 7.0:** GitHub's `ubuntu-latest` runner is now Ubuntu 26.04. MongoDB publishes no Ubuntu 24.04 build of 7.0.41 (`mongodb-linux-x86_64-ubuntu2404-7.0.41.tgz` → 403; the 22.04 build exists). Pinning would most likely break CI, so CI keeps the 8.3.16 default. To re-check MongoDB 7 locally: `MONGOMS_VERSION=7.0.41 npm run test:fetch-mongod`, then `MONGOMS_VERSION=7.0.41 npm test`.
+
+**Docker limitation (exact).** Not verified: the `mongo:7` image pull, the container start, the healthcheck's `mongosh` init script, the healthy status, and a transaction through the published port. The init script's logic is the same as the verified spike, but its `mongosh` form has not run. Next step once the download works: `npm run db:up`, wait for `healthy`, `docker exec syncspace-mongo mongosh --quiet --eval "rs.status().ok"`, start the app with the default URI, check `/api/health`, and run one transaction. M2-T1 is marked verified only after that.
+
+## M2-T2: replica set in compose and tests, startup check
+
+- **Compose:** `command: ["--replSet", "rs0", "--bind_ip_all"]`; port still `127.0.0.1:27017`; the healthcheck runs the idempotent init. `.env.example`, the `server/config.js` development default and the README now use `?replicaSet=rs0`.
+- **Startup check:** `connectDatabase(uri, { requireReplicaSet: true })` runs `hello` on the first successful connection.
+  - If `setName` is missing, it closes the connection and throws `ReplicaSetRequiredError`. `server.js` then logs `db.replica_set_required` with the remediation text and exits with code 1, before Next.js starts. `scripts/migrate.js` refuses the same way.
+  - If MongoDB is down at startup, the Phase 1 behaviour is kept: the server starts and reports 503. The check runs when MongoDB first becomes reachable, and a standalone server then makes it exit.
+- **Tests:** `tests/helpers/harness.js` (`startMongo`) and `tests/e2e/start-server.js` start a `MongoMemoryReplSet`. The harness's `startServer` also requires a replica set, so `TEST_MONGODB_URI` pointing at a standalone server fails loudly.
+- **New tests (`tests/integration/replica-set.test.js`, 7):**
+  - the harness database is a replica set with a writable primary;
+  - a multi-collection commit, invisible to outside readers until commit;
+  - a rollback on a thrown error;
+  - a write conflict with a concurrent writer;
+  - `connectDatabase` rejects a standalone server with the exact remediation text;
+  - it still accepts one when not required;
+  - `server.js` against a standalone server exits with code 1, logs `db.replica_set_required` with the remediation, and never logs `server.ready`.
+- **Test fix:** `tests/frontend/ide-shell.test.jsx` "reflects honest connection states" failed once in a full run. It asserted the top-bar status as soon as the fake file session was constructed. The session becomes the active one a render later; until then the top bar shows the workspace channel's status (`connecting`). The test now first waits for the editor to receive the session (the precondition the neighbouring test already waits for); assertions and timeouts are unchanged.
+- **Results:** lint passes. Vitest 189/189 in two consecutive full runs on 8.3.16 and one on 7.0.41, with the CI report guard passing each time. The production build passes. Production E2E 2/2 (on the in-memory replica set).

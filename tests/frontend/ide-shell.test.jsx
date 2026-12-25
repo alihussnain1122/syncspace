@@ -120,6 +120,9 @@ describe('IDE shell', () => {
     mockApi();
     render(<IdeApp workspaceId="w1" />);
     await waitFor(() => expect(created.files).toHaveLength(1));
+    // The session is constructed inside an effect and becomes the active session on the
+    // following render; until then the top bar shows the workspace channel's status.
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.hasSession).toBe('true'));
     const s = created.files[0];
     act(() => s.update({ connected: true, everConnected: true }));
     expect(screen.getAllByTestId('status-indicator')[0].dataset.status).toBe('syncing');

@@ -22,12 +22,26 @@ try {
 const logger = createLogger({ level: config.logLevel });
 
 const dev = !config.production;
+
+// Phase 2 requires a replica set (D2-1). Checked before Next.js starts so a
+// standalone server fails fast with instructions; if MongoDB is unreachable
+// now, the check runs when it first becomes reachable.
+const replicaSetRequired = (err) => {
+  logger.error('db.replica_set_required', 'MongoDB is not a replica set; SyncSpace cannot start', { remediation: err.message });
+  process.exit(1);
+};
+let db;
+try {
+  db = await connectDatabase(config.mongoUri, { logger, requireReplicaSet: true, onReplicaSetRequired: replicaSetRequired });
+} catch (err) {
+  if (err?.code === 'REPLICA_SET_REQUIRED') replicaSetRequired(err);
+  throw err;
+}
+
 const nextApp = next({ dev, hostname: config.host, port: config.port });
 await nextApp.prepare();
 const nextHandler = nextApp.getRequestHandler();
 const nextUpgradeHandler = typeof nextApp.getUpgradeHandler === 'function' ? nextApp.getUpgradeHandler() : undefined;
-
-const db = await connectDatabase(config.mongoUri, { logger });
 // Schema migrations run before the server listens; a failure stops startup (M1-T4).
 try {
   await runMigrations(db, { logger });

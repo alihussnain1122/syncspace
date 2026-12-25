@@ -3,16 +3,28 @@ services:
     image: mongo:7
     container_name: syncspace-mongo
     restart: unless-stopped
+    # Single-node replica set rs0 (Phase 2 D2-1): transactions need a replica set.
+    command: ["--replSet", "rs0", "--bind_ip_all"]
     ports:
       # Bound to localhost only: the development database is not exposed to the network.
       - "127.0.0.1:27017:27017"
     volumes:
       - syncspace-mongo-data:/data/db
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      # Idempotent replica-set init: initiates rs0 only if it is not initiated yet,
+      # then reports healthy once the member is PRIMARY. The member host is
+      # 127.0.0.1:27017, which is mongod itself inside the container and the
+      # published port on the host, so the app on the host can connect with
+      # ?replicaSet=rs0 (decision Q6). Other containers would need directConnection=true.
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "try { rs.status() } catch (e) { if (e.codeName !== 'NotYetInitialized') throw e; rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27017' }] }) } quit(db.hello().isWritablePrimary ? 0 : 1)"
       interval: 5s
-      timeout: 5s
+      timeout: 10s
+      start_period: 10s
       retries: 20
-
 volumes:
   syncspace-mongo-data:

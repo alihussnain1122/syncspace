@@ -1,10 +1,11 @@
 // Starts an isolated SyncSpace instance for Playwright: an in-memory MongoDB
 // plus the real server (Next.js + API + WebSocket) on port 3100.
 // Uses the production build when E2E_PROD=1 (run `npm run build` first).
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
 // E2E_MONGODB_URI points at an existing server (e.g. docker compose); otherwise in-memory.
-const mongod = process.env.E2E_MONGODB_URI ? null : await MongoMemoryServer.create();
+// A single-node replica set, as Phase 2 requires (D2-1).
+const mongod = process.env.E2E_MONGODB_URI ? null : await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
 process.env.MONGODB_URI = mongod
   ? mongod.getUri('syncspace-e2e')
   : (() => {

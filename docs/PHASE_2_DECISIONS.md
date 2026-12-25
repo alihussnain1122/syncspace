@@ -342,8 +342,8 @@ Remaining questions are all **spikes**, answered by investigation before the dep
 | Q3 | Every path into Monaco's undo, including native `historyUndo`/`historyRedo` input events (no Monaco handler exists) and touch or OS menus | spike | Intercept keybindings, `editor.trigger` and `beforeinput` | M3-T1 |
 | Q4 | Can Monaco's own undo stack be kept empty or bounded with public API? | spike | If not, make it unreachable and bound its memory | M3-T1 |
 | Q5 | Is `update.byteLength ≥` the number of UTF-16 code units inserted, for every client update shape? | spike (property test) | Expected yes; if not, use a stricter bound | M2-T3 |
-| Q6 | Replica set on Docker Desktop for Windows: member host name and `directConnection` | spike | `host: 'localhost:27017'` with the existing port binding | M2-T1 |
-| Q7 | Does `MongoMemoryReplSet` fit the CI runner and local disk limits? | spike | Run integration files serially if needed | M2-T1 |
+| Q6 | Replica set on Docker Desktop for Windows: member host name and `directConnection` | **Answered (M2-T1):** member host `127.0.0.1:27017`, `?replicaSet=rs0`, no `directConnection`. Verified on a real `mongod`; Docker run blocked by the image download (see `PHASE_2_REPORT.md`) | `host: 'localhost:27017'` with the existing port binding | M2-T1 |
+| Q7 | Does `MongoMemoryReplSet` fit the CI runner and local disk limits? | **Answered (M2-T1):** yes, 201 MB disk / 174 MB RAM / 1.6 s per instance; files still run in parallel | Run integration files serially if needed | M2-T1 |
 | Q10 | Does the intermittent Vitest startup failure appear on Linux CI? | spike | CI fails on zero executed tests; collect logs | M1-T1 |
 | Q14 | `nodemailer` or a minimal in-house SMTP client (D2-23)? | spike | `nodemailer` | M4-T11 |
 | Q15 | Clipboard copy on non-secure origins (plain HTTP on a LAN): is the selected text area fallback enough in every supported browser? | spike | Selected read-only text area plus instructions | M4-T4 |

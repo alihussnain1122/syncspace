@@ -14,7 +14,7 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
   const port = Number(env.PORT || 3000);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) errors.push('PORT must be a valid port number.');
 
-  const mongoUri = env.MONGODB_URI || (production ? '' : 'mongodb://127.0.0.1:27017/syncspace');
+  const mongoUri = env.MONGODB_URI || (production ? '' : 'mongodb://127.0.0.1:27017/syncspace?replicaSet=rs0');
   if (!mongoUri) errors.push('MONGODB_URI is required in production.');
   if (mongoUri && !/^mongodb(\+srv)?:\/\//.test(mongoUri)) errors.push('MONGODB_URI must start with mongodb:// or mongodb+srv://');
 

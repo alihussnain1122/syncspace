@@ -13,7 +13,7 @@ let db;
 try {
   const config = loadConfig();
   logger = createLogger({ level: config.logLevel });
-  db = await connectDatabase(config.mongoUri, { logger });
+  db = await connectDatabase(config.mongoUri, { logger, requireReplicaSet: true });
   await runMigrations(db, { logger, dryRun });
   process.exitCode = 0;
 } catch (err) {

@@ -1,5 +1,5 @@
 import WebSocket from 'ws';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { loadConfig } from '../../server/config.js';
 import { connectDatabase } from '../../server/db.js';
 import { createSyncSpaceServer } from '../../server/create-server.js';
@@ -8,14 +8,15 @@ import { FileSession, WorkspaceSession } from '../../src/lib/collab/FileSession.
 export const ORIGIN = 'http://localhost:3000';
 const quietLogger = { warn() {}, error() {}, log() {} };
 
-// Tests use an in-memory MongoDB by default. Set TEST_MONGODB_URI (e.g. the
-// docker compose instance, mongodb://127.0.0.1:27017) to use an existing
+// Tests use an in-memory single-node replica set by default (Phase 2 D2-1:
+// transactions need one). Set TEST_MONGODB_URI (e.g. the docker compose
+// replica set, mongodb://127.0.0.1:27017/?replicaSet=rs0) to use an existing
 // server instead; every run then gets its own uniquely named databases.
 const RUN_ID = `${Date.now().toString(36)}${process.pid}`;
 export async function startMongo() {
   const external = process.env.TEST_MONGODB_URI;
   if (external) return { getUri: () => external, stop: async () => {}, external: true };
-  return MongoMemoryServer.create();
+  return MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
 }
 
 /** Returns the connection string with its database path replaced by `name`. */
@@ -40,7 +41,7 @@ export async function startServer(mongoUri, { dbName = 'syncspace-test', configO
   const name = process.env.TEST_MONGODB_URI ? `t-${RUN_ID}-${dbName}` : dbName;
   const uri = withDatabase(mongoUri, name);
   const config = testConfig(uri, configOverrides);
-  const db = await connectDatabase(uri, { logger: quietLogger });
+  const db = await connectDatabase(uri, { logger: quietLogger, requireReplicaSet: true });
   if (waitForIndexes) await db.whenIndexed();
   const app = createSyncSpaceServer({ config, db, logger });
   await new Promise((resolve) => app.server.listen(fixedPort, '127.0.0.1', resolve));
