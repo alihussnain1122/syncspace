@@ -224,11 +224,33 @@ describe('purge (M2-T11)', () => {
         expect(nodes.map((n) => n.state)).toEqual(['active', 'active', 'active', 'active']);
         expect(p.status).toBe(409);
       } else {
-        expect(r.status).toBe(409);
+        // The restore lost: 409 while the purge was in flight, or 404 if the purge
+        // had already removed every record before the restore read the file.
+        expect([409, 404]).toContain(r.status);
         expect(p.status).toBe(200);
         expect(nodes).toEqual([]);
       }
     }
+  });
+
+  it('a restore during an in-flight purge gets 409 not_in_trash and changes nothing', async () => {
+    const f = await create('mid-purge.js');
+    await del(f.id);
+    // Freeze the purge after step 1 (state → purging), as a crash or a slow purge would.
+    await server.db.files.updateOne({ _id: oid(f.id) }, { $set: { state: 'purging' } });
+    const r = await restore(f.id);
+    expect(r.status).toBe(409);
+    expect(r.json.error.code).toBe('not_in_trash');
+    expect((await server.db.files.findOne({ _id: oid(f.id) })).state).toBe('purging');
+  });
+
+  it('a restore after a completed purge gets 404: the file no longer exists', async () => {
+    const f = await create('gone.js');
+    await del(f.id);
+    expect((await purge(f.id)).status).toBe(200);
+    const r = await restore(f.id);
+    expect(r.status).toBe(404);
+    expect(await server.db.files.findOne({ _id: oid(f.id) })).toBeNull();
   });
 });
 

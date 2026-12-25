@@ -262,7 +262,9 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
 
     /** Restores a trashed subtree (M2-T10). */
     async restoreNode(userId, nodeId) {
-      const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['deleting', 'trashed', 'active'] });
+      // 'purging' is included so a restore that loses to an in-flight purge gets 409
+      // not_in_trash; once the purge has removed the records the file is gone (404).
+      const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['deleting', 'trashed', 'purging', 'active'] });
       requirePermission(membership, 'files.write');
       return lifecycle.restore(node);
     },
