@@ -18,6 +18,7 @@ import {
 } from '../../shared/protocol.js';
 import { isSnapshotCovered } from '../../shared/snapshot.js';
 import { deriveStatus } from './status.js';
+import { SessionUndo } from './undo.js';
 
 export const TEXT_FIELD = 'content';
 
@@ -193,6 +194,8 @@ export class FileSession extends RoomSession {
     this.ytext = this.doc.getText(TEXT_FIELD);
     this.persistedSnapshot = null;
     this.checkTimer = null;
+    // Collaboration-aware undo (M3): tracks nothing until an editor binding attaches.
+    this.undo = new SessionUndo(this.ytext, { isReadOnly: () => this.isReadOnly() });
 
     this.setMessageHandler(MESSAGE_PERSISTED, (decoder) => {
       try {
@@ -217,6 +220,11 @@ export class FileSession extends RoomSession {
     return { ...FATAL.access, message: 'This file no longer exists or you no longer have access to it.' };
   }
 
+  /** The editor's read-only rule (IdeApp): not synced yet, a fatal error, or over the size limit. */
+  isReadOnly() {
+    return !this.state.everSynced || !!this.state.fatal || !!this.state.tooLarge;
+  }
+
   scheduleCheck() {
     // Mark dirty immediately on every change, even while a check is already
     // pending (e.g. one scheduled by the initial sync): otherwise an edit made
@@ -238,6 +246,7 @@ export class FileSession extends RoomSession {
 
   destroy() {
     if (this.checkTimer) clearTimeout(this.checkTimer);
+    this.undo.destroy();
     super.destroy();
   }
 }

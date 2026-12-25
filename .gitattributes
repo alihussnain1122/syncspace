@@ -1,0 +1,2 @@
+# patch-package patches must keep LF endings to apply to the LF files in node_modules.
+patches/*.patch text eol=lf

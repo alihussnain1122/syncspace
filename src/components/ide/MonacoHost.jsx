@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { MonacoBinding } from 'y-monaco';
 import { anchorLocalCursor } from '../../lib/monaco/anchorCursor';
 import { configureMonaco, monaco } from '../../lib/monaco/setup';
+import { monacoUndoAdapter } from '../../lib/monaco/undoAdapter';
 import { languageForFile } from '../../shared/languages.js';
 
 /**
@@ -116,11 +117,19 @@ export default function MonacoHost({ openFiles, activeFile, session, readOnly, o
     model.setEOL(monaco.editor.EndOfLineSequence.LF);
     const binding = new MonacoBinding(session.ytext, model, new Set([editor]), session.awareness);
     const unanchor = anchorLocalCursor(editor, model, session.ytext);
+    // M3: this binding is the session UndoManager's only tracked origin while the
+    // file is shown. (Undo entry points are routed to it in M3-T4.)
+    const detachUndo = session.undo.attach(monacoUndoAdapter(editor, model, binding));
+    const compositionStart = editor.onDidCompositionStart(() => session.undo.beginComposition());
+    const compositionEnd = editor.onDidCompositionEnd(() => session.undo.endComposition());
     const viewState = viewStates.get(activeId);
     if (viewState) editor.restoreViewState(viewState);
     editor.focus();
     return () => {
       if (editor.getModel() === model) viewStates.set(activeId, editor.saveViewState());
+      compositionStart.dispose();
+      compositionEnd.dispose();
+      detachUndo();
       unanchor();
       binding.destroy();
       // Our cursor leaves this file: stop showing it to collaborators.

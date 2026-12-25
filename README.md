@@ -54,6 +54,8 @@ npm run db:up               # starts a MongoDB 7 replica set (rs0) in Docker on 
 
 `.env.example` lists every variable. The defaults work for local development.
 
+`npm install` (and `npm ci`) also applies [`patches/yjs+13.6.33.patch`](patches/yjs+13.6.33.patch) through `patch-package`. It fixes a Yjs `UndoManager` bug that made undo leave text behind or delete another user's text (upstream [yjs#806](https://github.com/yjs/yjs/issues/806), fix from [yjs#810](https://github.com/yjs/yjs/pull/810)). The install fails if the patch can't be applied, and `tests/unit/yjs-undo-patch.test.js` fails if it is missing. Remove the patch only after upgrading to a Yjs release that contains the fix; details in [docs/PHASE_2_REPORT.md](docs/PHASE_2_REPORT.md#m3-yjs-undomanager-patch-yjs806-yjs810).
+
 | Variable | Default (dev) | Notes |
 | --- | --- | --- |
 | `MONGODB_URI` | `mongodb://127.0.0.1:27017/syncspace?replicaSet=rs0` | Required in production |

@@ -279,3 +279,55 @@ So T5's restore, in the `stack-item-popped` handler, has the final word. Undo tr
 - **Multi-cursor:** one keystroke with three cursors is one Monaco change with three edits, one Yjs transaction and one undo entry; undo reverts all three. Afterwards only one cursor is left, so **T5 must save and restore every selection**, not only the primary one.
 
 **Not covered by the spike:** real Safari/Firefox and touch devices (only Chromium is installed; CI also runs Chromium). The `beforeinput` listener covers their native undo events by design; a manual check on another browser is listed for M3 completion.
+
+## M3-T2, M3-T3, M3-T5: session undo manager, property test, selection restore
+
+**T2 (`src/lib/collab/undo.js`, `SessionUndo`).** One `Y.UndoManager` per `FileSession` over its `Y.Text`, created with an **empty tracked-origin set**, `captureTimeout: 500`, and the document's default `gc: true`. `MonacoHost` attaches its y-monaco binding while the file is shown (`addTrackedOrigin`) and detaches it when hidden (`removeTrackedOrigin`); the stack stays in the session, so history survives a tab switch. Remote updates, persistence loads and any other local origin are never captured. `undo()`/`redo()` do nothing while the session is read-only (not yet synced, fatal error, or file too large), so they can't produce updates the server would refuse. IME: `onDidCompositionStart` calls `stopCapturing()` and suspends the capture timeout; `onDidCompositionEnd` restores it after the final composition transaction, so a composition is one step however slow it is. Only public Monaco API is used (`src/lib/monaco/undoAdapter.js`). Ctrl+Z and the other entry points are not routed here yet (T4).
+
+**T5.** On `stack-item-added` the session stores every selection (Yjs relative positions; a range keeps its direction) as the step's `before`, and the next selections captured after the edit as its `after`. `stack-item-popped` fires after y-monaco's own selection restore (T1 ordering), so restoring there wins: `before` on undo, `after` on redo, carried across to the opposite stack. Because the positions are relative, they stay on the right characters after remote inserts.
+
+**Tests.** `tests/unit/undo-session.test.js` (14): origin tracking (none by default; binding only; detach; re-attach keeps history; a second binding replaces the first; remote text inside A's survives), read-only and destroyed sessions do nothing, IME with real gaps over 500 ms is one step (and a control without composition handling splits), selection restore after a remote insert before the caret, multi-cursor undo and redo, reversed and multi-range selections. `tests/unit/undo-property.test.js` (T3): 500 seeded runs of two users with updates delivered in random order; A edits with random undo, redo, step boundaries and tab switches, B inserts and deletes anywhere. After A undoes everything: replicas converge, no character is duplicated, every base or B character that B did not delete is present, **none of A's characters remain**, and only text A deleted comes back. Redoing the steps undo-all created restores the exact state before it. Before undo, after undo and after redo, the live text equals both a snapshot reload and a replay of every update either user sent (how the server rebuilds a file). The strict "none of A's characters remain" check failed on unpatched Yjs 13.6.33; see the next section.
+
+## M3: Yjs UndoManager patch (yjs#806, yjs#810)
+
+**The bug.** In Yjs 13.6.33 (the latest 13.x), undo can leave text behind, and in rare cases delete text another user still has. Five steps on a plain `Y.UndoManager`, one user:
+
+1. insert `abcd`, then `stopCapturing()`;
+2. delete all of it;
+3. undo (Yjs restores `abcd` as a new copy of the deleted items);
+4. delete one restored character;
+5. undo everything.
+
+The expected text is `""`; Yjs gives `"bcd"`. With untracked text `base` in front it gives `"basebcd"`. Cause: to undo an insertion, `popStackItem` follows `followRedone` from the insertion's **first** character only, so when the restored copy has been split (here by the deletion in step 4) or merged, the rest of the copy is never deleted. In the M3-T3 property test this failed the strict "none of A's characters remain" check in 50 of 500 seeds (first: seed 2), and in 796 of 10,000. Among those 10,000 there was also one more failing seed (seed 1338) where A's undo-all deleted a character of B's that B had not deleted.
+
+**Upstream.** Issue [yjs/yjs#806](https://github.com/yjs/yjs/issues/806) (open) reports the same family of bugs. PR [yjs/yjs#810](https://github.com/yjs/yjs/pull/810) (open, not reviewed as of 2026-12-26) targets the `v13` branch from the 13.6.33 release commit `9ea3a4fb57`, head `ea4383f846`, with one commit per bug. Commit [`7c99a7666a`](https://github.com/Shyu-x/yjs/commit/7c99a7666a) ("F") rewrites the insertion loop in `popStackItem`: it follows every segment of the insertion through its chain of redone copies separately, narrowing the segment at each hop, and splits the final copy to exactly that segment. The other four commits change `redoItem` in `Item.js`.
+
+**Validation (2026-12-26).**
+
+- **Yjs's own suite**, run from the package sources with one Yjs instance loaded (`node tests/index.js`; y-protocols redirected to the same copy):
+
+  | Source tree | Tests |
+  |---|---|
+  | 13.6.33 + its own tests | 203/203 pass |
+  | PR #810 head + its tests | 208/208 pass |
+  | 13.6.33 + the PR's tests | 203 pass; the PR's 5 new tests fail |
+  | 13.6.33 + commit F + the PR's tests | 204 pass; only the 4 tests of the other commits fail |
+
+- **SyncSpace**, with the PR applied:
+  - the five steps above end at `""` and `"base"`;
+  - all 500 property seeds pass, including the strict check, with convergence, redo, and snapshot/update-log reload checks;
+  - 10,000 seeds pass (13.6.33 fails 797);
+  - the full unit suite passes.
+- **Which commits SyncSpace needs.** SyncSpace undoes a root-level `Y.Text`.
+  - The L, B and R commits only change code paths for content nested in a map or array whose parent was deleted and recreated; their tests are all of that shape.
+  - A differential fuzz (one and two users, deletions, undo/redo, reload after every step) ran identical op sequences on commit F alone, F plus S, and the full PR. It found **no difference in 30,000 seeds** for either comparison. The same fuzz found differences between 13.6.33 and F in 148 of 3,000 seeds.
+
+**Chosen: commit F only** (`7c99a7666a`, `src/utils/UndoManager.js`, +27/−9). It is the smallest change that fixes our case, it is one self-contained function, and it is verbatim upstream code. An earlier local patch written for the investigation was not used: it followed only the first character of each segment and took the length from the last copy, while F narrows the segment at every hop.
+
+**Integration.**
+- [`patches/yjs+13.6.33.patch`](../patches/yjs+13.6.33.patch) applies F to `src/utils/UndoManager.js` and to both bundles, `dist/yjs.mjs` and `dist/yjs.cjs` (y-protocols, y-websocket and y-monaco also ship CommonJS builds that `require('yjs')`). The bundle hunks are the same code with the bundles' semicolons and the CJS bundle's `math__namespace`. Source maps are not regenerated.
+- `postinstall` runs `patch-package --error-on-fail --error-on-warn`, so `npm install`/`npm ci` fail if the patch can't be applied or Yjs is no longer 13.6.33. Yjs stays at 13.6.33 (`package-lock.json`); `patch-package` 8.0.1 is the only new dev dependency.
+- `tests/unit/yjs-undo-patch.test.js` runs the five steps on the ESM and CommonJS builds and through `SessionUndo` (with redo and a reload), runs PR #810's own regression test for F, and checks the installed version and the `postinstall` hook. On unpatched Yjs every behavioural test fails, and so does the 500-seed property test (seed 2).
+- The production bundles contain the patched loop.
+
+**Removing the patch:** when a Yjs release contains the fix, upgrade, delete the patch file, and keep `tests/unit/yjs-undo-patch.test.js` and the property test; the version check in the test will flag the upgrade.

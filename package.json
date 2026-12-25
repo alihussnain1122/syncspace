@@ -20,7 +20,8 @@
     "db:down": "docker compose down",
     "db:migrate": "node scripts/migrate.js",
     "db:backup": "node scripts/backup.js",
-    "dev:add-member": "node scripts/add-member.js"
+    "dev:add-member": "node scripts/add-member.js",
+    "postinstall": "patch-package --error-on-fail --error-on-warn"
   },
   "dependencies": {
     "express": "^5.3.0",
@@ -44,6 +45,7 @@
     "eslint-config-next": "^16.5.3",
     "jsdom": "^29.1.1",
     "mongodb-memory-server": "^12.1.0",
+    "patch-package": "^8.0.1",
     "tailwindcss": "^4.3.5",
     "vitest": "^5.1.2"
   },
