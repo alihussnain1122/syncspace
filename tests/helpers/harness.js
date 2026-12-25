@@ -145,10 +145,11 @@ function fetchWithCookie(baseUrl, cookie) {
 }
 
 /** Opens the real browser-side FileSession against the test server. */
-export function openFile(server, user, fileId) {
+export function openFile(server, user, fileId, { onRoleChanged } = {}) {
   return new FileSession({
     fileId,
     user,
+    onRoleChanged,
     serverUrl: server.wsUrl,
     WebSocketPolyfill: socketClass(user.cookie),
     fetchImpl: fetchWithCookie(server.baseUrl, user.cookie),

@@ -295,7 +295,7 @@ test.describe.serial('collaboration-aware undo (M3-T4, M3-T6)', () => {
       const line = `${'x'.repeat(99)}\n`;
       editor.executeEdits('e2e', [{ range: editor.getModel().getFullModelRange(), text: line.repeat(10_001) }]);
     });
-    await expect(pageA.locator('[data-testid="size-banner"][data-size="too-large"]')).toBeVisible();
+    await expect(pageA.locator('[data-testid="frozen-panel"][data-reason="too-large"]')).toBeVisible();
     const length = await pageA.evaluate(() => window.__syncspaceE2E.editor.getModel().getValueLength());
     expect(length).toBeGreaterThan(1_000_000);
 

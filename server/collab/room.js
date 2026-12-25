@@ -153,6 +153,15 @@ export class Room {
     if (this.destroyed) return;
     const decoder = decoding.createDecoder(data);
     const type = decoding.readVarUint(decoder);
+    // Viewers (M4-T3, architecture §3.2) go through an allow-list, so message
+    // types added later are read-only for them by default.
+    if (conn.role === 'viewer') {
+      if (type === MESSAGE_SYNC) {
+        this.handleViewerSync(conn, decoder);
+        return;
+      }
+      if (type !== MESSAGE_AWARENESS && type !== MESSAGE_QUERY_AWARENESS) return;
+    }
     switch (type) {
       case MESSAGE_SYNC: {
         const encoder = encoding.createEncoder();
@@ -310,6 +319,25 @@ export class Room {
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, MESSAGE_TREE_CHANGED);
     this.broadcast(encoding.toUint8Array(enc));
+  }
+
+  /** A viewer's sync message: step 1 is answered; document updates are dropped, never applied or persisted. */
+  handleViewerSync(conn, decoder) {
+    const syncType = decoding.readVarUint(decoder);
+    if (syncType === syncProtocol.messageYjsSyncStep1) {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, MESSAGE_SYNC);
+      syncProtocol.readSyncStep1(decoder, encoder, this.doc);
+      this.send(conn, encoding.toUint8Array(encoder));
+      return;
+    }
+    if (this.kind !== 'file') return;
+    if (syncType === syncProtocol.messageYjsSyncStep2 || syncType === syncProtocol.messageYjsUpdate) {
+      const update = decoding.readVarUint8Array(decoder);
+      // The handshake's step 2 from a client with nothing new is an empty update (no
+      // structs, no deletions); only real write attempts are counted.
+      if (!(update.length === 2 && update[0] === 0 && update[1] === 0)) this.metrics?.updatesRejected.inc({ reason: 'viewer' });
+    }
   }
 
   send(conn, message) {

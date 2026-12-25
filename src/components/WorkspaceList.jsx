@@ -112,7 +112,7 @@ export default function WorkspaceList() {
                       className="flex items-center justify-between px-4 py-3 text-sm transition-colors duration-100 hover:bg-hover focus-visible:bg-hover"
                     >
                       <span className="font-medium">{w.name}</span>
-                      <span className="text-xs text-subtle">{w.role === 'owner' ? 'Owner' : 'Member'}</span>
+                      <span className="text-xs text-subtle">{{ owner: 'Owner', editor: 'Editor', viewer: 'Viewer' }[w.role] ?? 'Member'}</span>
                     </Link>
                   </li>
                 ))}

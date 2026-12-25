@@ -47,6 +47,18 @@ vi.mock('../../src/lib/collab/FileSession', async () => {
       return this.status;
     }
     setActiveFile() {}
+    // Same rules as RoomSession.setRole / FileSession.isReadOnly (unit-tested in file-session-roles.test.js).
+    setRole(role) {
+      this.roles = [...(this.roles || []), role];
+      this.update({ viewer: role === 'viewer', awaitingRole: false });
+    }
+    isReadOnly() {
+      const s = this.state;
+      return !s.everSynced || !!s.fatal || !!s.tooLarge || !!s.frozen || !!s.viewer || !!s.awaitingRole;
+    }
+    localText() {
+      return 'local text';
+    }
     destroy() {
       this.destroyed = true;
     }
@@ -145,10 +157,75 @@ describe('IDE shell', () => {
     const s = created.files[0];
     act(() => s.update({ connected: true, everConnected: true, synced: true, everSynced: true }));
     await waitFor(() => expect(screen.getByTestId('editor').dataset.readonly).toBe('false'));
-    act(() => s.update({ tooLarge: true, connected: false, unsaved: true }));
+    // What FileSession.setTooLarge() does: freeze with the too-large reason.
+    act(() => s.update({ tooLarge: true, frozen: 'too-large', connected: false, unsaved: true }));
     expect(screen.getByTestId('editor').dataset.readonly).toBe('true');
     expect(screen.getAllByTestId('status-indicator')[0].dataset.status).toBe('error');
     expect(screen.getAllByTestId('status-indicator')[0].textContent).toContain('Too large — not saved');
+    expect(screen.getByTestId('frozen-panel').dataset.reason).toBe('too-large');
+  });
+
+  it('a viewer gets a read-only editor, a View only badge and no file actions (M4)', async () => {
+    mockApi({ '/api/workspaces/w1': () => ({ status: 200, ok: true, json: async () => ({ workspace: { id: 'w1', name: 'Demo Project', role: 'viewer' } }) }) });
+    render(<IdeApp workspaceId="w1" />);
+    await waitFor(() => expect(created.files).toHaveLength(1));
+    const s = created.files[0];
+    await waitFor(() => expect(s.roles).toContain('viewer'));
+    act(() => s.update({ connected: true, everConnected: true, synced: true, everSynced: true }));
+    expect(screen.getByTestId('editor').dataset.readonly).toBe('true');
+    expect(screen.getByTestId('role-badge').textContent).toBe('View only');
+    expect(screen.queryByRole('button', { name: /new file/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /new folder/i })).toBeNull();
+  });
+
+  it('a role change (4405) reloads the role and applies it to every open file', async () => {
+    let role = 'editor';
+    mockApi({ '/api/workspaces/w1': () => ({ status: 200, ok: true, json: async () => ({ workspace: { id: 'w1', name: 'Demo Project', role } }) }) });
+    render(<IdeApp workspaceId="w1" />);
+    await waitFor(() => expect(created.files).toHaveLength(1));
+    const s = created.files[0];
+    await waitFor(() => expect(s.roles).toContain('editor'));
+    act(() => s.update({ connected: true, everConnected: true, synced: true, everSynced: true }));
+    expect(screen.getByTestId('editor').dataset.readonly).toBe('false');
+    expect(screen.getByTestId('role-badge').textContent).toBe('Editor');
+    // The server closes with 4405: the session goes read-only and asks for the new role.
+    role = 'viewer';
+    act(() => s.update({ awaitingRole: true }));
+    expect(screen.getByTestId('editor').dataset.readonly).toBe('true');
+    await act(async () => s.opts.onRoleChanged());
+    await waitFor(() => expect(screen.getByTestId('role-badge').textContent).toBe('View only'));
+    expect(s.state.viewer).toBe(true);
+    expect(s.state.awaitingRole).toBe(false);
+    expect(screen.getByTestId('editor').dataset.readonly).toBe('true');
+  });
+
+  it('a frozen tab asks before closing and warns before leaving the page (M4-T4)', async () => {
+    mockApi();
+    render(<IdeApp workspaceId="w1" />);
+    await waitFor(() => expect(created.files).toHaveLength(1));
+    const s = created.files[0];
+    act(() => s.update({ connected: true, everConnected: true, synced: true, everSynced: true }));
+    const unload = () => {
+      const e = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(unload()).toBe(false);
+    act(() => s.update({ frozen: 'role', connected: false, unsaved: true }));
+    expect(screen.getAllByTestId('status-indicator')[0].textContent).toContain('Not saved — you are now a viewer');
+    expect(unload()).toBe(true);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Close README.md' }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole('tab')).toHaveLength(1);
+    expect(s.destroyed).toBeUndefined();
+    // Discard replaces the session with a fresh one from the server.
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and continue as viewer' }));
+    await waitFor(() => expect(created.files).toHaveLength(2));
+    expect(s.destroyed).toBe(true);
+    expect(created.files[1].opts.fileId).toBe(s.opts.fileId);
+    expect(unload()).toBe(false);
+    confirm.mockRestore();
   });
 
   it('opens a file from the explorer in a new tab with its own session', async () => {

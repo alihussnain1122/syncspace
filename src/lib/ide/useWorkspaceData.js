@@ -29,6 +29,20 @@ export function useWorkspaceData({ workspaceId, ready, handleAuthError, onRefres
     }
   }, [workspaceId, handleAuthError]);
 
+  /** Reloads the workspace (e.g. the user's role after a 4405) without a loading state. Returns it, or null. */
+  const refreshWorkspace = useCallback(async () => {
+    try {
+      const { workspace: data } = await api(`/api/workspaces/${workspaceId}`);
+      setWorkspace({ status: 'ready', data, error: null });
+      return data;
+    } catch (err) {
+      if (handleAuthError(err)) return null;
+      if (err.status === 404) setWorkspace({ status: 'notfound', data: null, error: err.message });
+      else onRefreshError(`Could not reload the workspace: ${err.message}`);
+      return null;
+    }
+  }, [workspaceId, handleAuthError, onRefreshError]);
+
   const loadTree = useCallback(
     async ({ quiet } = {}) => {
       if (!quiet) setTree((t) => ({ ...t, status: t.nodes.length ? t.status : 'loading', error: null }));
@@ -88,7 +102,7 @@ export function useWorkspaceData({ workspaceId, ready, handleAuthError, onRefres
     return gone;
   }, []);
 
-  return { workspace, setWorkspace, tree, nodesById, loadWorkspace, loadTree, createNode, renameNode, deleteNode };
+  return { workspace, setWorkspace, tree, nodesById, loadWorkspace, refreshWorkspace, loadTree, createNode, renameNode, deleteNode };
 }
 
 /** Number of nodes below a folder (0 for files or no node). */

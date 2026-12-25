@@ -1,15 +1,27 @@
 import * as Y from 'yjs';
 import { validateEmail, validateNodeName, validateWorkspaceName } from '../../src/shared/names.js';
 import { colorForUser } from '../../src/shared/colors.js';
-import { badRequest, conflict, forbidden, HttpError, notFound } from '../lib/errors.js';
+import { badRequest, conflict, HttpError, notFound } from '../lib/errors.js';
 import { toObjectId } from '../lib/http-utils.js';
 import { createLifecycle, inactiveConflict } from './lifecycle.js';
-import { requirePermission } from './permissions.js';
+import { MEMBER_ROLES, requirePermission } from './permissions.js';
 import { withTransaction } from '../lib/transactions.js';
 
 export const TEXT_FIELD = 'content';
 const MAX_NODES_PER_WORKSPACE = 2000;
 const MAX_WORKSPACES_PER_USER = 100;
+const VIEW_ONLY = 'You have view-only access to this workspace.';
+
+function parseMemberRole(role, fallback) {
+  if (role === undefined || role === null) return fallback;
+  if (!MEMBER_ROLES.includes(role)) throw badRequest('Role must be "editor" or "viewer".', { field: 'role' });
+  return role;
+}
+
+function serializeMember(user, role) {
+  const id = user._id.toHexString();
+  return { id, name: user.name, email: user.email, role, color: colorForUser(id) };
+}
 
 const WELCOME = `# Welcome to SyncSpace
 
@@ -124,11 +136,13 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
 
     async get(userId, workspaceId) {
       const { workspace, membership } = await requireMembership(userId, workspaceId);
+      requirePermission(membership, 'files.read');
       return serializeWorkspace(workspace, membership.role);
     },
 
     async listMembers(userId, workspaceId) {
-      const { workspace } = await requireMembership(userId, workspaceId);
+      const { workspace, membership } = await requireMembership(userId, workspaceId);
+      requirePermission(membership, 'files.read');
       const memberships = await db.memberships.find({ workspaceId: workspace._id }).sort({ createdAt: 1 }).toArray();
       const users = await db.users
         .find({ _id: { $in: memberships.map((m) => m.userId) } }, { projection: { name: 1, email: 1 } })
@@ -136,16 +150,13 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       const byId = new Map(users.map((u) => [u._id.toHexString(), u]));
       return memberships
         .filter((m) => byId.has(m.userId.toHexString()))
-        .map((m) => {
-          const u = byId.get(m.userId.toHexString());
-          const id = u._id.toHexString();
-          return { id, name: u.name, email: u.email, role: m.role, color: colorForUser(id) };
-        });
+        .map((m) => serializeMember(byId.get(m.userId.toHexString()), m.role));
     },
 
-    async addMember(userId, workspaceId, { email }) {
+    async addMember(userId, workspaceId, { email, role }) {
       const { workspace, membership } = await requireMembership(userId, workspaceId);
-      if (membership.role !== 'owner') throw forbidden('Only the workspace owner can add members.');
+      requirePermission(membership, 'members.manage', 'Only the workspace owner can add members.');
+      const memberRole = parseMemberRole(role, 'editor');
       const e = validateEmail(email);
       if (!e.ok) throw badRequest(e.error, { field: 'email' });
       const invitee = await db.users.findOne({ email: e.value });
@@ -153,13 +164,41 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
         throw new HttpError(404, 'user_not_found', 'No SyncSpace account uses that email. Ask them to register first.');
       }
       try {
-        await db.memberships.insertOne({ workspaceId: workspace._id, userId: invitee._id, role: 'editor', createdAt: new Date() });
+        await db.memberships.insertOne({ workspaceId: workspace._id, userId: invitee._id, role: memberRole, createdAt: new Date() });
       } catch (err) {
         if (err?.code === 11000) throw conflict('That user is already a member.');
         throw err;
       }
-      const id = invitee._id.toHexString();
-      return { id, name: invitee.name, email: invitee.email, role: 'editor', color: colorForUser(id) };
+      return serializeMember(invitee, memberRole);
+    },
+
+    /**
+     * Changes a member's role between editor and viewer (M4-T4). Owner only; the
+     * owner's own role changes only through ownership transfer. The member's open
+     * sockets in this workspace are closed with 4405, so they reconnect with the
+     * new role (or freeze unsaved edits, architecture §3.2).
+     */
+    async changeRole(userId, workspaceId, memberIdRaw, { role }) {
+      const { workspace, membership } = await requireMembership(userId, workspaceId);
+      requirePermission(membership, 'members.manage', 'Only the workspace owner can change roles.');
+      const memberId = toObjectId(memberIdRaw);
+      if (!memberId) throw notFound('Member not found.');
+      const newRole = parseMemberRole(role, undefined);
+      if (!newRole) throw badRequest('Role must be "editor" or "viewer".', { field: 'role' });
+      const target = await db.memberships.findOne({ workspaceId: workspace._id, userId: memberId });
+      if (!target) throw notFound('Member not found.');
+      if (target.role === 'owner') throw badRequest("The owner's role changes only by transferring ownership.");
+      const user = await db.users.findOne({ _id: memberId }, { projection: { name: 1, email: 1 } });
+      if (!user) throw notFound('Member not found.');
+      if (target.role === newRole) return serializeMember(user, newRole);
+      // Conditional on the role read above, so a concurrent change is not overwritten silently.
+      const res = await db.memberships.updateOne(
+        { _id: target._id, role: target.role },
+        { $set: { role: newRole, roleChangedAt: new Date(), roleChangedBy: userId } },
+      );
+      if (!res.matchedCount) throw conflict('The role was changed by someone else. Reload and try again.');
+      await realtime.roleChanged(workspace._id.toHexString(), memberId.toHexString());
+      return serializeMember(user, newRole);
     },
 
     async removeMember(userId, workspaceId, memberIdRaw) {
@@ -167,8 +206,12 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       const memberId = toObjectId(memberIdRaw);
       if (!memberId) throw notFound('Member not found.');
       const isSelf = memberId.equals(userId);
-      if (membership.role !== 'owner' && !isSelf) throw forbidden('Only the workspace owner can remove members.');
-      if (isSelf && membership.role === 'owner') throw badRequest('The owner cannot leave their own workspace.');
+      if (isSelf) {
+        if (membership.role === 'owner') throw badRequest('The owner cannot leave their own workspace.');
+        requirePermission(membership, 'workspace.leave');
+      } else {
+        requirePermission(membership, 'members.manage', 'Only the workspace owner can remove members.');
+      }
       const res = await db.memberships.deleteOne({ workspaceId: workspace._id, userId: memberId, role: { $ne: 'owner' } });
       if (!res.deletedCount) throw notFound('Member not found.');
       // Disconnect the removed user from any open collaboration rooms.
@@ -176,13 +219,15 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
     },
 
     async listNodes(userId, workspaceId) {
-      const { workspace } = await requireMembership(userId, workspaceId);
+      const { workspace, membership } = await requireMembership(userId, workspaceId);
+      requirePermission(membership, 'files.read');
       const nodes = await db.files.find({ workspaceId: workspace._id, state: 'active' }).sort({ type: -1, name: 1 }).toArray();
       return nodes.map(serializeNode);
     },
 
     async createNode(userId, workspaceId, { name, type, parentId }) {
-      const { workspace } = await requireMembership(userId, workspaceId);
+      const { workspace, membership } = await requireMembership(userId, workspaceId);
+      requirePermission(membership, 'files.write', VIEW_ONLY);
       if (type !== 'file' && type !== 'folder') throw badRequest('Type must be "file" or "folder".', { field: 'type' });
       const v = validateNodeName(name);
       if (!v.ok) throw badRequest(v.error, { field: 'name' });
@@ -228,7 +273,8 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
     },
 
     async renameNode(userId, nodeId, { name }) {
-      const { node } = await requireNodeAccess(userId, nodeId, { states: ['active', 'deleting', 'trashed'] });
+      const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['active', 'deleting', 'trashed'] });
+      requirePermission(membership, 'files.write', VIEW_ONLY);
       if (node.state !== 'active') throw inactiveConflict(node);
       const v = validateNodeName(name);
       if (!v.ok) throw badRequest(v.error, { field: 'name' });
@@ -249,7 +295,7 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
     /** Moves the node and its subtree to the trash (M2-T9); history is kept for restore. */
     async deleteNode(userId, nodeId) {
       const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['active', 'deleting', 'trashed'] });
-      requirePermission(membership, 'files.write');
+      requirePermission(membership, 'files.write', VIEW_ONLY);
       return lifecycle.deleteNode(userId, node);
     },
 
@@ -265,7 +311,7 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       // 'purging' is included so a restore that loses to an in-flight purge gets 409
       // not_in_trash; once the purge has removed the records the file is gone (404).
       const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['deleting', 'trashed', 'purging', 'active'] });
-      requirePermission(membership, 'files.write');
+      requirePermission(membership, 'files.write', VIEW_ONLY);
       return lifecycle.restore(node);
     },
 
@@ -280,7 +326,8 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
     testHooks,
 
     async getNode(userId, nodeId) {
-      const { node } = await requireNodeAccess(userId, nodeId);
+      const { node, membership } = await requireNodeAccess(userId, nodeId);
+      requirePermission(membership, 'files.read');
       return serializeNode(node);
     },
   };

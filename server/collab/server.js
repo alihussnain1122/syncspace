@@ -1,6 +1,7 @@
 import { WebSocketServer } from 'ws';
 import {
   CLOSE_ACCESS_REVOKED,
+  CLOSE_ROLE_CHANGED,
   CLOSE_FILE_DELETED,
   CLOSE_SESSION_ENDED,
   COLLAB_PATH,
@@ -116,6 +117,8 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
         sessionId: session.sessionId,
         sessionExpiresAt: session.expiresAt,
         workspaceId: workspaceId.toHexString(),
+        // Role at connect time; a role change closes the socket (4405), so it never goes stale.
+        role: membership.role,
         identity: { id: userHex, name: session.user.name, color: colorForUser(userHex) },
       },
     };
@@ -213,6 +216,14 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
       for (const room of rooms.values()) {
         if (room.workspaceId === workspaceId) {
           room.closeConnections((c) => c.userId === userId, CLOSE_ACCESS_REVOKED, 'Access revoked');
+        }
+      }
+    },
+    /** M4-T4: close the user's sockets in the workspace; they reconnect with the new role. */
+    async roleChanged(workspaceId, userId) {
+      for (const room of rooms.values()) {
+        if (room.workspaceId === workspaceId) {
+          room.closeConnections((c) => c.userId === userId, CLOSE_ROLE_CHANGED, 'Role changed');
         }
       }
     },

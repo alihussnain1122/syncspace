@@ -29,6 +29,9 @@ export const SIZE_OVER = 'over';
 
 // WebSocket close codes used after a connection was accepted.
 export const CLOSE_ACCESS_REVOKED = 4403;
+// The user's role in the workspace changed (M4-T4): reconnect with the new role,
+// or freeze the tab if it holds unsaved edits (architecture §3.2).
+export const CLOSE_ROLE_CHANGED = 4405;
 export const CLOSE_FILE_DELETED = 4404;
 // The update would have taken the file past its size limit; it was not applied.
 export const CLOSE_FILE_TOO_LARGE = 4413;

@@ -9,15 +9,22 @@ import { uniqueUsers, useAwarenessPeers, useRoomState } from '../collab/hooks';
  * open. It announces the active file, refreshes the tree on remote changes and
  * after reconnecting, and reports revoked access through `onAccessDenied`.
  */
-export function useWorkspaceChannel({ workspaceId, user, workspaceReady, activeId, loadTree, onAccessDenied }) {
+export function useWorkspaceChannel({ workspaceId, user, workspaceReady, activeId, loadTree, onAccessDenied, onRoleChanged }) {
   const [wsSession, setWsSession] = useState(null);
   const loadTreeRef = useRef(loadTree);
+  const onRoleChangedRef = useRef(onRoleChanged);
   useEffect(() => {
     loadTreeRef.current = loadTree;
+    onRoleChangedRef.current = onRoleChanged;
   });
   useEffect(() => {
     if (!user || !workspaceReady) return undefined;
-    const s = new WorkspaceSession({ workspaceId, user, onTreeChanged: () => loadTreeRef.current({ quiet: true }) });
+    const s = new WorkspaceSession({
+      workspaceId,
+      user,
+      onTreeChanged: () => loadTreeRef.current({ quiet: true }),
+      onRoleChanged: () => onRoleChangedRef.current?.(),
+    });
 
     setWsSession(s);
     return () => {

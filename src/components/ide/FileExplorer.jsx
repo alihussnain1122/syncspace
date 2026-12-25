@@ -130,6 +130,8 @@ export default function FileExplorer({
   onRename,
   onRequestDelete,
   onCollapseSidebar,
+  // Viewers (M4-T9) get no create, rename or delete affordances; the server refuses them anyway.
+  canEdit = true,
 }) {
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const tree = useMemo(() => buildTree(nodes), [nodes]);
@@ -241,11 +243,11 @@ export default function FileExplorer({
         break;
       case 'F2':
         e.preventDefault();
-        setEditing({ mode: 'rename', id: node.id });
+        if (canEdit) setEditing({ mode: 'rename', id: node.id });
         break;
       case 'Delete':
         e.preventDefault();
-        onRequestDelete(node);
+        if (canEdit) onRequestDelete(node);
         break;
       default:
         break;
@@ -347,6 +349,7 @@ export default function FileExplorer({
                     ))}
                   </span>
                 )}
+                {canEdit && (
                 <span className="hidden shrink-0 items-center group-focus-within:flex group-hover:flex">
                   {isFolder && (
                     <>
@@ -397,6 +400,7 @@ export default function FileExplorer({
                     <IconTrash width={13} height={13} />
                   </IconButton>
                 </span>
+                )}
               </div>
               {isFolder && isOpen && (
                 <ul role="group">
@@ -418,12 +422,16 @@ export default function FileExplorer({
           Explorer
         </h2>
         <div className="flex items-center">
-          <IconButton label="New file" onClick={() => startCreate('file')} disabled={status !== 'ready'}>
-            <IconFilePlus />
-          </IconButton>
-          <IconButton label="New folder" onClick={() => startCreate('folder')} disabled={status !== 'ready'}>
-            <IconFolderPlus />
-          </IconButton>
+          {canEdit && (
+            <>
+              <IconButton label="New file" onClick={() => startCreate('file')} disabled={status !== 'ready'}>
+                <IconFilePlus />
+              </IconButton>
+              <IconButton label="New folder" onClick={() => startCreate('folder')} disabled={status !== 'ready'}>
+                <IconFolderPlus />
+              </IconButton>
+            </>
+          )}
           <IconButton label="Collapse all folders" onClick={() => setExpanded(new Set())} disabled={status !== 'ready'}>
             <IconCollapseAll />
           </IconButton>
@@ -453,6 +461,7 @@ export default function FileExplorer({
         {status === 'ready' && nodes.length === 0 && !editing && (
           <div className="px-4 py-6 text-center text-xs leading-relaxed text-muted">
             <p>This workspace is empty.</p>
+            {canEdit && (
             <div className="mt-3 flex flex-col gap-1.5">
               <button type="button" className="rounded border border-border px-2 py-1.5 text-fg hover:bg-hover" onClick={() => startCreate('file', null)}>
                 Create a file
@@ -461,6 +470,7 @@ export default function FileExplorer({
                 Create a folder
               </button>
             </div>
+            )}
           </div>
         )}
       </div>

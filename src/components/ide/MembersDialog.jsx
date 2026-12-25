@@ -2,11 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
-import { Avatar, Button, Dialog, ErrorBanner, Spinner, TextField } from '../ui/primitives';
+import { Avatar, Button, cx, Dialog, ErrorBanner, Spinner, TextField } from '../ui/primitives';
+
+const ROLE_NAMES = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' };
+const SELECT_CLASS = 'h-7 rounded-md border border-border bg-elevated px-1.5 text-xs text-fg disabled:opacity-60';
 
 export default function MembersDialog({ open, onClose, workspace, currentUser, onlineUserIds, onLeft }) {
   const [state, setState] = useState({ status: 'loading', members: [], error: null });
   const [email, setEmail] = useState('');
+  const [newRole, setNewRole] = useState('editor');
+  const [changingRole, setChangingRole] = useState(null);
   const [addError, setAddError] = useState(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState(null);
@@ -35,13 +40,25 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
     setAddError(null);
     setAdding(true);
     try {
-      const { member } = await api(`/api/workspaces/${workspace.id}/members`, { method: 'POST', body: { email } });
+      const { member } = await api(`/api/workspaces/${workspace.id}/members`, { method: 'POST', body: { email, role: newRole } });
       setState((s) => ({ ...s, members: [...s.members, member] }));
       setEmail('');
     } catch (err) {
       setAddError(err.message);
     } finally {
       setAdding(false);
+    }
+  }
+
+  async function changeRole(member, role) {
+    setChangingRole(member.id);
+    try {
+      const { member: updated } = await api(`/api/workspaces/${workspace.id}/members/${member.id}`, { method: 'PATCH', body: { role } });
+      setState((s) => ({ ...s, error: null, members: s.members.map((m) => (m.id === updated.id ? updated : m)) }));
+    } catch (err) {
+      setState((s) => ({ ...s, error: err.message }));
+    } finally {
+      setChangingRole(null);
     }
   }
 
@@ -91,7 +108,7 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
       open={open}
       onClose={onClose}
       title="Workspace members"
-      description="Members can open and edit every file in this workspace. While a file is open, other members see your edits, cursor and selection in real time; presence is not stored."
+      description="Editors can open and edit every file in this workspace; viewers can open files but not change them. While a file is open, other members see your edits, cursor and selection in real time; presence is not stored."
       initialFocusRef={isOwner ? inputRef : undefined}
       footer={<Button onClick={onClose}>Done</Button>}
     >
@@ -111,6 +128,10 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
             error={addError}
             hint="They need a SyncSpace account first."
           />
+          <select aria-label="Role for the new member" className={cx(SELECT_CLASS, 'h-9')} value={newRole} onChange={(e) => setNewRole(e.target.value)}>
+            <option value="editor">Editor</option>
+            <option value="viewer">Viewer</option>
+          </select>
           <Button type="submit" variant="primary" loading={adding} disabled={!email.trim()}>
             Add
           </Button>
@@ -144,7 +165,22 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
                   </p>
                   <p className="truncate text-xs text-muted">{m.email}</p>
                 </div>
-                <span className="text-xs text-subtle">{m.role === 'owner' ? 'Owner' : 'Editor'}</span>
+                {isOwner && m.role !== 'owner' ? (
+                  <select
+                    aria-label={`Role for ${m.name}`}
+                    className={SELECT_CLASS}
+                    value={m.role}
+                    disabled={changingRole === m.id}
+                    onChange={(e) => changeRole(m, e.target.value)}
+                  >
+                    <option value="editor">Editor</option>
+                    <option value="viewer">Viewer</option>
+                  </select>
+                ) : (
+                  <span className="text-xs text-subtle" data-testid="member-role">
+                    {ROLE_NAMES[m.role] ?? m.role}
+                  </span>
+                )}
                 {canRemove && (
                   <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(m)}>
                     {m.id === currentUser.id ? 'Leave' : 'Remove'}

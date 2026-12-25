@@ -130,6 +130,10 @@ export function createApiApp({ db, config, auth, workspaces, logger = defaultLog
     res.status(201).json({ member: await workspaces.addMember(req.user._id, req.params.workspaceId, body(req)) });
   }));
 
+  app.patch('/api/workspaces/:workspaceId/members/:memberId', requireAuth, wrap(async (req, res) => {
+    res.json({ member: await workspaces.changeRole(req.user._id, req.params.workspaceId, req.params.memberId, { role: body(req).role }) });
+  }));
+
   app.delete('/api/workspaces/:workspaceId/members/:memberId', requireAuth, wrap(async (req, res) => {
     await workspaces.removeMember(req.user._id, req.params.workspaceId, req.params.memberId);
     res.status(204).end();

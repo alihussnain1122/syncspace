@@ -93,6 +93,8 @@ function UserMenu({ user, onLogout }) {
   );
 }
 
+export const ROLE_LABELS = { owner: 'Owner', editor: 'Editor', viewer: 'View only' };
+
 export default function TopBar({ workspace, user, onlineUsers, status, sidebarOpen, onToggleSidebar, onOpenMembers, onOpenTrash, onLogout }) {
   return (
     <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-panel px-2 sm:gap-3 sm:px-3">
@@ -115,6 +117,19 @@ export default function TopBar({ workspace, user, onlineUsers, status, sidebarOp
       <h1 className="min-w-0 truncate text-sm font-medium text-fg" data-testid="workspace-name">
         {workspace?.name || '…'}
       </h1>
+      {workspace?.role && (
+        <span
+          data-testid="role-badge"
+          data-role={workspace.role}
+          title={workspace.role === 'viewer' ? 'You can read files and see collaborators, but not edit.' : undefined}
+          className={cx(
+            'shrink-0 rounded border px-1.5 py-0.5 text-[11px] font-medium',
+            workspace.role === 'viewer' ? 'border-warn/40 text-warn' : 'border-border text-subtle',
+          )}
+        >
+          {ROLE_LABELS[workspace.role] ?? workspace.role}
+        </span>
+      )}
       <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
         <StatusIndicator status={status} compact />
         <span className="hidden h-4 w-px bg-border sm:block" aria-hidden="true" />

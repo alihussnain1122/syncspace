@@ -20,6 +20,7 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
   const realtimeRef = {};
   const realtime = {
     memberRemoved: (...a) => realtimeRef.current?.memberRemoved(...a),
+    roleChanged: (...a) => realtimeRef.current?.roleChanged(...a),
     // Deletion lifecycle (M2-T7..T9). No collab server (never in practice): nothing to fence or drain.
     fence: (...a) => realtimeRef.current?.fence(...a),
     unfence: (...a) => realtimeRef.current?.unfence(...a),

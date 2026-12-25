@@ -9,12 +9,15 @@
 //   reconnecting  connection lost after having been connected
 //   offline       browser reports no network
 //   error         access lost / file deleted / save failing / service down /
-//                 file too large (an edit was refused; never shown as saved)
+//                 file too large (an edit was refused; never shown as saved) /
+//                 frozen after a downgrade to viewer with unsaved edits (M4-T4)
 //
 // A file at 90% or more of a size limit, or already above one, adds `warning`
 // ('near' | 'over') and a sentence to the detail; the kind is unchanged.
 
 export const TOO_LARGE_MESSAGE = 'This file reached its size limit. Your latest edits were not saved.';
+export const FROZEN_ROLE_LABEL = 'Not saved — you are now a viewer';
+export const FROZEN_ROLE_MESSAGE = 'Some of your recent edits may not have been saved. Copy them before continuing.';
 export const SIZE_WARNINGS = {
   near: 'This file is close to its size limit.',
   over: 'This file is over its size limit: you can delete text, but additions are refused.',
@@ -22,7 +25,7 @@ export const SIZE_WARNINGS = {
 
 export function deriveStatus(s) {
   const status = baseStatus(s);
-  const warning = !status.fatal && !s.tooLarge && SIZE_WARNINGS[s.sizeStatus];
+  const warning = !status.fatal && !s.tooLarge && !s.frozen && SIZE_WARNINGS[s.sizeStatus];
   return warning ? { ...status, warning: s.sizeStatus, detail: `${status.detail} ${warning}` } : status;
 }
 
@@ -31,6 +34,7 @@ function baseStatus(s) {
     return { kind: 'error', label: s.fatal.label || 'Error', detail: s.fatal.message, fatal: true };
   }
   if (s.tooLarge) return { kind: 'error', label: 'Too large — not saved', detail: TOO_LARGE_MESSAGE, tooLarge: true };
+  if (s.frozen) return { kind: 'error', label: FROZEN_ROLE_LABEL, detail: FROZEN_ROLE_MESSAGE, frozen: true };
   const unsavedNote = s.unsaved ? ' Your unsaved changes are kept in this tab and will sync when the connection returns.' : '';
   if (!s.online) {
     return { kind: 'offline', label: 'Offline', detail: `You are offline.${unsavedNote}` };

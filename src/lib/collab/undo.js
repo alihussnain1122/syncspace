@@ -168,7 +168,7 @@ export class SessionUndo {
     return this.manager.redo() !== null;
   }
 
-  // Read-only (not yet synced, too large, fatal; later: viewers): undo and redo
+  // Read-only (not yet synced, fatal, frozen, a viewer or a role change loading): undo and redo
   // would create edits that cannot be sent or would be refused, so they do nothing.
   canUndo() {
     return !this.destroyed && !this.isReadOnly() && this.manager.undoStack.length > 0;

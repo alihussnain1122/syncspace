@@ -357,3 +357,86 @@ The expected text is `""`; Yjs gives `"bcd"`. With untracked text `base` in fron
   Every test asserts that no model change ever carried Monaco's `isUndoing`/`isRedoing` flag. With routing disabled, the spec fails on that check.
 
 **Limitation:** CI runs Chromium only. Real Safari and Firefox (their native undo events, the macOS Edit menu) and touch devices still need the manual check listed in M3-T1.
+
+## M4 Batch 1: roles (Q15, M4-T1 to T4, role parts of T9)
+
+### Q15: clipboard on non-secure origins (spike, no production code)
+
+Tested by serving the app on a LAN-style host name over plain HTTP (Chrome's `--host-resolver-rules`), so the page was not a secure context:
+
+| Browser | `isSecureContext` | `navigator.clipboard` | Selected text area + `execCommand('copy')` |
+| --- | --- | --- | --- |
+| Chrome 159, Windows | false | undefined | copies; also without a user gesture; Ctrl+C on the selection also works |
+| Edge 159, Windows | false | undefined | copies |
+
+- 1,000,100 characters copied intact.
+- On Windows the clipboard holds CRLF line endings for LF text. The Clipboard API on a secure origin does the same, so this is the platform convention, not the fallback. SyncSpace documents are always LF.
+- Playwright's older Firefox and WebKit builds available here failed (protocol error) or hung, so **Firefox, Safari and touch devices are not verified**; they stay on the manual-check list.
+
+Decision: use the Clipboard API when available. Otherwise show the text pre-selected in a read-only text area, try `execCommand('copy')`, and show Ctrl/⌘+C instructions. "Copied" appears only when a copy actually reported success.
+
+### T1, T2: permission table and viewer REST
+
+- `server/services/permissions.js` maps five actions to roles: `files.read` (owner, editor, viewer), `files.write` (owner, editor), `trash.purge` (owner), `members.manage` (owner), `workspace.leave` (editor, viewer).
+- Every workspace and file service operation checks through `requirePermission`. Membership is still looked up first, so non-members get 404, never 403.
+- Owner and editor behavior is unchanged; the matrix asserts the Phase 1 statuses.
+- `tests/integration/permissions.test.js` (61 tests): every route × owner/editor/viewer/outsider with expected status and error code, a fresh target per call, and a check that parses `server/http/app.js` so a new route without a matrix row fails the suite.
+
+### T3: viewer allow-list in `Room`
+
+- A viewer connection may send sync step 1 (answered with the server's state), awareness and query-awareness. Sync step 2 and updates are dropped and counted in `updates_rejected_total{reason="viewer"}`; the empty update that y-protocols sends is not counted. Other message types are ignored.
+- Awareness keeps the server-assigned identity, so a viewer cannot spoof another user's cursor.
+- `tests/integration/viewer-room.test.js` sends hand-encoded messages over a raw socket:
+  - **viewer:** writes dropped; the metric rises by 2; `doc_updates` unchanged; the socket stays open and keeps receiving edits; the cursor is broadcast.
+  - **editor (negative control):** the same script is applied and stored.
+
+### T4: role changes on live sockets
+
+- `PATCH /api/workspaces/:id/members/:memberId` `{ role: 'editor' | 'viewer' }`:
+  - owner only;
+  - the owner's own role changes only through ownership transfer (400);
+  - an unchanged role is a no-op;
+  - a conditional update returns 409 on a concurrent change.
+- After the update, every socket of that member in the workspace (workspace channel and files) closes with **4405**. The server reads the role again on reconnect.
+- Client:
+  - On 4405 the session becomes read-only, the app reloads `/api/workspaces/:id` without a loading state, and the role is applied to every open tab.
+  - y-websocket 3.1 treats every 44xx close as permanent by default, so `shouldReconnect` makes an exception for 4405 only.
+- **Freezing (Q9).** If the tab holds edits the server has not confirmed when the downgrade arrives:
+  - the session freezes: provider disconnected, read-only, local text kept, no remote merge;
+  - status "Not saved — you are now a viewer" (never Saved);
+  - Copy unsaved text, Discard and continue as viewer (destroys the session and opens the server's version);
+  - a leave-page warning, and a confirmation before closing the tab.
+  - The 4413 too-large case now uses the same panel (`data-testid="frozen-panel"`, `data-reason`).
+- Two cases found while testing:
+  - **Downgraded while offline:** no 4405 arrives, and on reconnect the server silently drops the tab's edits. After a reconnect with unconfirmed edits, the client reloads the role, and a writer who is now a viewer freezes instead of showing "Saving…" forever.
+  - **No false freezes:** "unconfirmed" also covers other people's edits still being saved. Only a session whose previous role could write is ever frozen; a viewer being upgraded never is.
+- Search index and activity records (named in the T4 test row) do not exist until M5/M6. `doc_updates` is the only place file content is stored today, and the tests check it directly.
+
+### T9 (role parts)
+
+- **Badges:** a role badge in the top bar ("View only" for viewers) and roles in the workspace list.
+- **Members dialog:** an owner-only role picker for each member and a role choice when adding.
+- **Viewers:** file actions hidden, the editor read-only through `FileSession.isReadOnly()` (not synced, fatal, frozen, viewer, or role reloading), and M3 undo/redo blocked by the same rule.
+- The invitation dialog and its E2E belong to Batch 2.
+
+### Tests added
+
+- `tests/integration/role-change.test.js` (4, real `FileSession` and server):
+  - 4405 within 2 s, reconnect as viewer, a forced write refused and counted, MongoDB unchanged;
+  - in-flight edits freeze, are never merged, never stored, never Saved;
+  - the offline downgrade freezes on reconnect;
+  - an upgrade never freezes;
+  - undo/redo blocked while viewer and frozen, with `canUndo` true beforehand as the control.
+- `tests/frontend/ide-shell.test.jsx`: viewer shell (read-only, badge, no file actions); a role change re-applied to open tabs; frozen tab close confirmation, leave-page warning and Discard.
+- `tests/frontend/size-limits.test.jsx`: the frozen status and panel; Copy with the Clipboard API (exact text) and the fallback (selected read-only text area, `execCommand`, no false "Copied").
+- `tests/e2e/roles.spec.js` (2, production build, Alice and Bob in separate contexts). Bob's file socket goes through `page.routeWebSocket`, so his uploads can be held back. Bob has unsent edits when Alice downgrades him:
+  - frozen panel and "View only" badge;
+  - Alice's later edits never merge into Bob's tab, and his never reach her;
+  - typing, deleting and undo/redo change nothing;
+  - Copy puts exactly his local text on the clipboard (CRLF normalized only on Windows);
+  - leaving asks first;
+  - MongoDB (all `doc_updates` replayed) holds none of the frozen text;
+  - Discard shows the server text, Bob stays a live viewer who cannot edit, and leaving no longer asks.
+- `tests/e2e/undo.spec.js`: the read-only case now waits for the frozen panel.
+
+**Still open:** real Firefox, Safari and touch-device checks (clipboard fallback, undo entry points). CI runs Chromium only.

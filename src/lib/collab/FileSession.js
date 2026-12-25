@@ -6,6 +6,7 @@ import {
   CLOSE_ACCESS_REVOKED,
   CLOSE_FILE_DELETED,
   CLOSE_FILE_TOO_LARGE,
+  CLOSE_ROLE_CHANGED,
   CLOSE_SESSION_ENDED,
   COLLAB_PATH,
   MESSAGE_PERSISTED,
@@ -38,8 +39,9 @@ export function defaultServerUrl() {
  * connection-state tracking. Subclasses add file- or workspace-specific bits.
  */
 class RoomSession {
-  constructor({ room, user, diagnosePath, serverUrl, WebSocketPolyfill, fetchImpl }) {
+  constructor({ room, user, diagnosePath, serverUrl, WebSocketPolyfill, fetchImpl, onRoleChanged }) {
     this.user = user;
+    this.onRoleChanged = onRoleChanged;
     this.diagnosePath = diagnosePath;
     this.fetchImpl = fetchImpl || ((...a) => fetch(...a));
     this.listeners = new Set();
@@ -59,6 +61,13 @@ class RoomSession {
       // File rooms only (M2-T3): 'ok' | 'near' | 'over', and whether the server refused an edit.
       sizeStatus: SIZE_OK,
       tooLarge: false,
+      // M4 roles: the user is a viewer here; or a role change was announced (4405)
+      // and the new role is not known yet. Both make the editor read-only.
+      viewer: false,
+      awaitingRole: false,
+      // Why the tab's local text can no longer be saved ('role' | 'too-large'), or null.
+      // A frozen session never syncs again, is read-only and never shows Saved.
+      frozen: null,
     };
     this.destroyed = false;
     this.lastDiagnose = 0;
@@ -67,17 +76,23 @@ class RoomSession {
       awareness: this.awareness,
       disableBc: true, // all sync goes through the authenticated server
       maxBackoffTime: 5000,
+      // y-websocket treats every 44xx close as permanent; a role change (4405) is
+      // not: reconnect so the server applies the new role. A frozen session has
+      // already disconnected, which no server close can undo.
+      shouldReconnect: (event) => event.code === CLOSE_ROLE_CHANGED || !(event.code >= 4400 && event.code < 4500),
       ...(WebSocketPolyfill ? { WebSocketPolyfill } : {}),
     });
 
     this.provider.on('status', ({ status }) => {
       const connected = status === 'connected';
+      const reconnected = connected && this.state.everConnected;
       this.update({
         connected,
         everConnected: this.state.everConnected || connected,
         // A fresh connection starts healthy; the server re-sends an error status if one persists.
         ...(connected ? { serviceIssue: null, persistError: false } : { synced: false }),
       });
+      if (reconnected) this.onReconnected();
     });
     this.provider.on('sync', (synced) => {
       this.update({ synced, everSynced: this.state.everSynced || synced });
@@ -105,6 +120,7 @@ class RoomSession {
     if (code === CLOSE_ACCESS_REVOKED) return this.setFatal(FATAL.access);
     if (code === CLOSE_FILE_DELETED) return this.setFatal(FATAL.deleted);
     if (code === CLOSE_FILE_TOO_LARGE) return this.setTooLarge();
+    if (code === CLOSE_ROLE_CHANGED) return this.handleRoleChanged();
     // The browser hides HTTP status codes of rejected upgrades, so ask the
     // REST API why we could not connect (expired session, removed access,
     // database outage) instead of retrying blindly forever.
@@ -141,9 +157,42 @@ class RoomSession {
    * read-only; the refused edits stay in this tab and are never shown as saved.
    */
   setTooLarge() {
-    this.provider.disconnect();
-    this.update({ tooLarge: true, connected: false, unsaved: true });
+    this.freeze('too-large', { tooLarge: true });
   }
+
+  /**
+   * Keeps the local text exactly as it is and stops collaborating (architecture
+   * §3.2): no further remote updates merge in, nothing more is sent, the editor is
+   * read-only, and the status never becomes Saved. The user can copy the text,
+   * then discard the session.
+   */
+  freeze(reason, patch = {}) {
+    this.provider.disconnect();
+    this.update({ ...patch, frozen: reason, connected: false, unsaved: true });
+  }
+
+  /**
+   * 4405 (M4-T4): the user's role changed. The provider reconnects by itself (the
+   * server then applies the new role); until the app has loaded the new role the
+   * room is treated as read-only.
+   */
+  handleRoleChanged() {
+    this.update({ awaitingRole: true });
+    this.onRoleChanged?.();
+  }
+
+  /** The user's role in this workspace, from the REST API. */
+  setRole(role) {
+    this.role = role;
+    this.update({ viewer: role === 'viewer', awaitingRole: false });
+  }
+
+  /** Whether the last known role allowed editing. */
+  canWrite() {
+    return this.role === 'owner' || this.role === 'editor';
+  }
+
+  onReconnected() {}
 
   setFatal(fatal) {
     this.provider.disconnect();
@@ -220,9 +269,58 @@ export class FileSession extends RoomSession {
     return { ...FATAL.access, message: 'This file no longer exists or you no longer have access to it.' };
   }
 
-  /** The editor's read-only rule (IdeApp): not synced yet, a fatal error, or over the size limit. */
+  /**
+   * 4405 with edits the server has not confirmed: freeze them (decision Q9), so a
+   * downgraded editor's text is neither lost nor merged with later remote edits.
+   * Otherwise reconnect (as a viewer, if that is the new role).
+   */
+  handleRoleChanged() {
+    // Only a user who could edit has edits of their own to protect; a viewer's
+    // uncovered snapshot is other people's changes still being persisted.
+    if (this.canWrite() && !this.state.frozen && this.hasUnsavedEdits()) {
+      this.freeze('role');
+      this.onRoleChanged?.();
+      return;
+    }
+    super.handleRoleChanged();
+  }
+
+  /**
+   * Downgraded while offline: no 4405 ever arrives, and the server now drops this
+   * tab's edits. Freeze when the reloaded role says viewer and edits made as an
+   * editor are still unconfirmed.
+   */
+  setRole(role) {
+    if (role === 'viewer' && this.canWrite() && !this.state.frozen && this.hasUnsavedEdits()) {
+      this.role = role;
+      this.freeze('role', { viewer: true, awaitingRole: false });
+      return;
+    }
+    super.setRole(role);
+  }
+
+  /** After a reconnect with unconfirmed edits, reload the role (see setRole). */
+  onReconnected() {
+    if (this.canWrite() && !this.state.frozen && this.hasUnsavedEdits()) this.onRoleChanged?.();
+  }
+
+  hasUnsavedEdits() {
+    return this.state.everSynced && !isSnapshotCovered(Y.snapshot(this.doc), this.persistedSnapshot);
+  }
+
+  /**
+   * The editor's read-only rule: not synced yet, a fatal error, frozen (too large,
+   * or downgraded with unsaved edits), a viewer, or a role change still loading.
+   * Undo and redo follow it too (M3).
+   */
   isReadOnly() {
-    return !this.state.everSynced || !!this.state.fatal || !!this.state.tooLarge;
+    const s = this.state;
+    return !s.everSynced || !!s.fatal || !!s.tooLarge || !!s.frozen || s.viewer || s.awaitingRole;
+  }
+
+  /** The tab's own text, for "Copy unsaved text" (it may differ from the server's). */
+  localText() {
+    return this.ytext.toString();
   }
 
   scheduleCheck() {
@@ -239,7 +337,7 @@ export class FileSession extends RoomSession {
   }
 
   checkSaved() {
-    if (this.destroyed || this.state.tooLarge) return;
+    if (this.destroyed || this.state.tooLarge || this.state.frozen) return;
     const unsaved = !isSnapshotCovered(Y.snapshot(this.doc), this.persistedSnapshot);
     if (unsaved !== this.state.unsaved) this.update({ unsaved });
   }

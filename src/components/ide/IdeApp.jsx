@@ -3,7 +3,7 @@
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, loginUrl } from '../../lib/api';
 import { uniqueUsers, useAwarenessPeers, useRoomState, useRoomStatus } from '../../lib/collab/hooks';
 import { useFileSessions } from '../../lib/ide/useFileSessions';
@@ -74,16 +74,45 @@ export default function IdeApp({ workspaceId }) {
   const onRefreshError = useCallback((text) => setToast({ kind: 'error', text }), []);
 
   // --- workspace + file tree, tabs, sessions, presence (src/lib/ide) ----------
-  const { workspace, setWorkspace, tree, nodesById, loadWorkspace, loadTree, createNode, renameNode, deleteNode } = useWorkspaceData({
+  const { workspace, setWorkspace, tree, nodesById, loadWorkspace, refreshWorkspace, loadTree, createNode, renameNode, deleteNode } = useWorkspaceData({
     workspaceId,
     ready: session.status === 'ready',
     handleAuthError,
     onRefreshError,
   });
-  const { tabs, activeId, setActiveId, openFile, closeTab, removeTabs } = useTabs({ workspaceId, tree, nodesById });
+  const { tabs, activeId, setActiveId, openFile, closeTab: closeTabNow, removeTabs } = useTabs({ workspaceId, tree, nodesById });
   const onAccessDenied = useCallback((message) => setWorkspace({ status: 'notfound', data: null, error: message }), [setWorkspace]);
-  const { wsSession } = useWorkspaceChannel({ workspaceId, user, workspaceReady: workspace.status === 'ready', activeId, loadTree, onAccessDenied });
-  const { getSession, activeSession } = useFileSessions({ tabs, user, activeId });
+  // M4 roles: the workspace role decides whether this user may edit. A role change
+  // (4405 on any socket) reloads it and applies it to every open file.
+  const role = workspace.data?.role;
+  const applyRoleRef = useRef(null);
+  const onRoleChanged = useCallback(async () => {
+    const data = await refreshWorkspace();
+    if (data) applyRoleRef.current?.(data.role);
+  }, [refreshWorkspace]);
+  const { wsSession } = useWorkspaceChannel({ workspaceId, user, workspaceReady: workspace.status === 'ready', activeId, loadTree, onAccessDenied, onRoleChanged });
+  const { getSession, activeSession, applyRole, discardSession, anyFrozen } = useFileSessions({ tabs, user, activeId, role, onRoleChanged });
+  useEffect(() => {
+    applyRoleRef.current = applyRole;
+  });
+  // A frozen tab holds text the server never confirmed (M4-T4, 4413): closing it
+  // asks first, and so does leaving or reloading the page.
+  const closeTab = useCallback(
+    (id) => {
+      if (getSession(id)?.state.frozen && !window.confirm('Close this tab? Its unsaved text will be lost. Copy it first if you need it.')) return;
+      closeTabNow(id);
+    },
+    [getSession, closeTabNow],
+  );
+  useEffect(() => {
+    const onBeforeUnload = (e) => {
+      if (!anyFrozen()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [anyFrozen]);
 
   // --- file deletion ----------------------------------------------------------
   async function confirmDelete() {
@@ -181,7 +210,9 @@ export default function IdeApp({ workspaceId }) {
   });
   const activeNode = activeId ? nodesById.get(activeId) : null;
   const activeFile = activeId ? { id: activeId, name: activeNode?.name || '' } : null;
-  const readOnly = !activeState?.everSynced || !!activeState?.fatal || !!activeState?.tooLarge;
+  // activeState is read so this re-renders on every session change.
+  const readOnly = !activeState || activeSession.isReadOnly();
+  const canEdit = role === 'owner' || role === 'editor';
 
   const explorer = (
     <FileExplorer
@@ -204,6 +235,7 @@ export default function IdeApp({ workspaceId }) {
         setPendingDelete(node);
       }}
       onCollapseSidebar={closeSidebar}
+      canEdit={canEdit}
     />
   );
 
@@ -239,7 +271,7 @@ export default function IdeApp({ workspaceId }) {
               onCursor={setCursor}
               commands={commands}
             />
-            {activeSession && <EditorOverlay session={activeSession} onCloseTab={() => closeTab(activeId)} />}
+            {activeSession && <EditorOverlay session={activeSession} onCloseTab={() => closeTab(activeId)} onDiscard={() => discardSession(activeId)} />}
             {!activeId && (
               <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#16171b]">
                 <div className="max-w-xs text-center">

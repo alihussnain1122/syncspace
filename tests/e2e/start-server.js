@@ -13,6 +13,15 @@ process.env.MONGODB_URI = mongod
       u.pathname = `/syncspace-e2e-${Date.now()}`;
       return u.toString();
     })();
+// Specs that check what MongoDB stored (roles.spec.js: frozen edits never
+// stored) read the in-memory server's address from this gitignored file. Only
+// the throwaway in-memory server is written; an external E2E_MONGODB_URI may
+// hold credentials, so the specs build that one from the environment instead.
+{
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync('node_modules/.cache/e2e', { recursive: true });
+  writeFileSync('node_modules/.cache/e2e/mongo.json', JSON.stringify(mongod ? { uri: process.env.MONGODB_URI } : { dbName: new URL(process.env.MONGODB_URI).pathname.slice(1) }));
+}
 process.env.PORT = process.env.E2E_PORT || '3100';
 process.env.APP_ORIGIN = `http://localhost:${process.env.PORT}`;
 process.env.HOST = 'localhost';
