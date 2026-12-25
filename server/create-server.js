@@ -2,6 +2,7 @@ import http from 'node:http';
 import { COLLAB_PATH } from '../src/shared/protocol.js';
 import { createCollabServer } from './collab/server.js';
 import { createApiApp } from './http/app.js';
+import { readBuildId } from './build-info.js';
 import { CSP_HEADER, createCspReportStore, pagePolicy } from './http/csp.js';
 import { trackHttpRequest, trackUpgrade } from './http/request-log.js';
 import { defaultLogger } from './lib/logger.js';
@@ -14,7 +15,7 @@ import { createWorkspaceService } from './services/workspaces.js';
  * and, when provided, the Next.js request handler for every other path.
  * Tests call this without Next to exercise the real API and realtime server.
  */
-export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHandler, logger = defaultLogger }) {
+export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHandler, logger = defaultLogger, buildId = readBuildId({ production: config.production }) }) {
   // Realtime hooks are wired after the collab server exists (services need them).
   const realtimeRef = {};
   const realtime = {
@@ -31,7 +32,7 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
   realtimeRef.current = collab.realtime;
 
   const cspReports = createCspReportStore();
-  const api = createApiApp({ db, config, auth, workspaces, logger, metrics, cspReports });
+  const api = createApiApp({ db, config, auth, workspaces, logger, metrics, cspReports, buildId });
   const pageCsp = pagePolicy({ production: config.production });
 
   const tracking = { logger, trustProxy: config.trustProxy === true };

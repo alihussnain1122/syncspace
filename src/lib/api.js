@@ -1,6 +1,8 @@
 // Thin fetch wrapper for the SyncSpace REST API. Normalises every failure
 // (network, 4xx/5xx, bad JSON) into an ApiError with a user-safe message.
 
+import { noteServerBuild } from './build';
+
 export class ApiError extends Error {
   constructor(status, code, message, details) {
     super(message);
@@ -33,6 +35,7 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
     if (err?.name === 'AbortError') throw err;
     throw new ApiError(0, 'network_error', FALLBACK_MESSAGES[0]);
   }
+  noteServerBuild(res.headers?.get?.('x-syncspace-build'));
   if (res.status === 204) return null;
   let data = null;
   try {

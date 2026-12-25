@@ -1,3 +1,4 @@
+import UpdateBanner from '../components/UpdateBanner';
 import './globals.css';
 
 export const metadata = {
@@ -12,7 +13,10 @@ export const viewport = {
 export default function RootLayout({ children }) {
   return (
     <html lang="en">
-      <body className="h-full overflow-hidden">{children}</body>
+      <body className="h-full overflow-hidden">
+        {children}
+        <UpdateBanner />
+      </body>
     </html>
   );
 }

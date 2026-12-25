@@ -11,7 +11,7 @@ import { API_POLICY, CSP_HEADER, createCspReportRouter, createCspReportStore } f
  * REST API mounted at /api. All handlers derive the acting user from the
  * session cookie; user/workspace ids in bodies are never trusted for authz.
  */
-export function createApiApp({ db, config, auth, workspaces, logger = defaultLogger, metrics, cspReports = createCspReportStore() }) {
+export function createApiApp({ db, config, auth, workspaces, logger = defaultLogger, metrics, cspReports = createCspReportStore(), buildId = 'development' }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', false);
@@ -25,6 +25,7 @@ export function createApiApp({ db, config, auth, workspaces, logger = defaultLog
       'Referrer-Policy': 'same-origin',
       'X-Frame-Options': 'DENY',
       [CSP_HEADER]: API_POLICY,
+      'X-SyncSpace-Build': buildId,
     });
     next();
   });

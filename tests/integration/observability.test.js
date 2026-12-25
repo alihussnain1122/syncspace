@@ -219,3 +219,43 @@ describe('metrics endpoint (M1-T5)', () => {
     }
   });
 });
+
+describe('X-SyncSpace-Build header (M1-T10)', () => {
+  it('is present on every registered API route, the 404 fallback and the CSP report endpoint', async () => {
+    const { createApiApp } = await import('../../server/http/app.js');
+    // Enumerate the real route table so new routes are covered automatically.
+    const probe = createApiApp({ db: server.db, config: server.config, auth: server.auth, workspaces: server.workspaces, logger: { warn() {}, error() {}, log() {} } });
+    const routes = [];
+    const visit = (stack) => {
+      for (const layer of stack) {
+        if (layer.route) for (const m of Object.keys(layer.route.methods)) routes.push({ method: m.toUpperCase(), path: layer.route.path });
+        else if (layer.handle?.stack) visit(layer.handle.stack);
+      }
+    };
+    visit(probe.router.stack);
+    expect(routes.length).toBeGreaterThan(10);
+    routes.push({ method: 'GET', path: '/api/definitely-not-a-route' });
+    const id = 'c'.repeat(24);
+    for (const { method, path } of routes) {
+      const url = path.replace(/:[A-Za-z]+/g, id);
+      const res = await fetch(server.baseUrl + url, {
+        method,
+        headers: { origin: ORIGIN, ...(method === 'GET' || method === 'HEAD' || method === 'DELETE' ? {} : { 'content-type': 'application/json' }) },
+        body: method === 'GET' || method === 'HEAD' || method === 'DELETE' ? undefined : '{}',
+      });
+      expect(res.headers.get('x-syncspace-build'), `${method} ${path} -> ${res.status}`).toBe('development');
+    }
+  });
+
+  it('reads the production build id from .next/BUILD_ID', async () => {
+    const { mkdtempSync, writeFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const { readBuildId } = await import('../../server/build-info.js');
+    const dir = mkdtempSync(join(tmpdir(), 'build-id-'));
+    writeFileSync(join(dir, 'BUILD_ID'), 'abc123\n');
+    expect(readBuildId({ production: true, distDir: dir })).toBe('abc123');
+    expect(readBuildId({ production: true, distDir: join(dir, 'missing') })).toBe('unknown');
+    expect(readBuildId({ production: false, distDir: dir })).toBe('development');
+  });
+});
