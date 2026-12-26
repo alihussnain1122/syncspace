@@ -6,7 +6,7 @@ import { defaultLogger } from '../lib/logger.js';
 import { withTransaction } from '../lib/transactions.js';
 import { MailUnavailableError } from '../mail/index.js';
 import { MEMBER_ROLES, requirePermission } from './permissions.js';
-import { grantMembership } from './workspaces.js';
+import { grantMembership, requireStillOwner } from './workspaces.js';
 
 // Email-bound invitations (architecture §5.3, decision Q8, roadmap M4-T5/T6/T13).
 //
@@ -68,6 +68,9 @@ function serializeForOwner(inv, now) {
 export function createInvitationService({ db, config, mailer, metrics, logger = defaultLogger, clock = () => new Date() }) {
   const count = (result) => metrics?.invitations?.inc({ result });
   const linkFor = (token) => `${config.appOrigin}/invite#token=${token}`;
+  // Test-only pause points (ownership race tests); empty in production.
+  const testHooks = {};
+  const MANAGE = 'Only the workspace owner can manage invitations.';
 
   async function requireOwner(userId, workspaceIdRaw) {
     const workspaceId = toObjectId(workspaceIdRaw);
@@ -76,7 +79,7 @@ export function createInvitationService({ db, config, mailer, metrics, logger = 
     const workspace = found?.state === 'active' ? found : null;
     const membership = workspace && (await db.memberships.findOne({ workspaceId, userId }));
     if (!workspace || !membership) throw notFound('Workspace not found.');
-    requirePermission(membership, 'members.manage', 'Only the workspace owner can manage invitations.');
+    requirePermission(membership, 'members.manage', MANAGE);
     return workspace;
   }
 
@@ -110,6 +113,7 @@ export function createInvitationService({ db, config, mailer, metrics, logger = 
   }
 
   return {
+    testHooks,
     async create(userId, workspaceIdRaw, { email, role, delivery } = {}) {
       const workspace = await requireOwner(userId, workspaceIdRaw);
       if (role !== undefined && role !== null && !MEMBER_ROLES.includes(role)) throw badRequest('Role must be "editor" or "viewer".', { field: 'role' });
@@ -149,7 +153,10 @@ export function createInvitationService({ db, config, mailer, metrics, logger = 
       // One pending invitation per address: the previous one is revoked in the same transaction.
       let insertedId;
       try {
+        await testHooks.afterOwnerCheck?.('create');
         insertedId = await withTransaction(db, async (session) => {
+          // Still the owner at commit time (a transfer may have happened since requireOwner).
+          await requireStillOwner(db, { workspaceId: workspace._id, userId, session, message: MANAGE });
           await db.invitations.updateMany(
             { workspaceId: workspace._id, email: e.value, status: 'pending' },
             { $set: { status: 'revoked', revokedAt: now } },
@@ -192,7 +199,11 @@ export function createInvitationService({ db, config, mailer, metrics, logger = 
       const id = toObjectId(invitationIdRaw);
       const inv = id && (await db.invitations.findOne({ _id: id, workspaceId: workspace._id }));
       if (!inv) throw notFound('Invitation not found.');
-      const res = await db.invitations.updateOne({ _id: id, status: 'pending' }, { $set: { status: 'revoked', revokedAt: clock() } });
+      await testHooks.afterOwnerCheck?.('revoke');
+      const res = await withTransaction(db, async (session) => {
+        await requireStillOwner(db, { workspaceId: workspace._id, userId, session, message: MANAGE });
+        return db.invitations.updateOne({ _id: id, status: 'pending' }, { $set: { status: 'revoked', revokedAt: clock() } }, { session });
+      });
       if (res.modifiedCount !== 1) throw new HttpError(409, 'not_pending', 'This invitation is no longer pending.');
       count('revoked');
       return serializeForOwner(await db.invitations.findOne({ _id: id }), clock());
@@ -215,10 +226,17 @@ export function createInvitationService({ db, config, mailer, metrics, logger = 
       const inviter = await db.users.findOne({ _id: userId }, { projection: { name: 1 } });
       await sendInvitationMail({ email: inv.email, token, workspace, inviter, role: inv.role });
       const now = clock();
-      const res = await db.invitations.updateOne(
-        { _id: id, status: 'pending', tokenHash: inv.tokenHash },
-        { $set: { tokenHash: hashToken(token), delivery: 'system', sentAt: now, expiresAt: new Date(now.getTime() + INVITATION_TTL_MS) } },
-      );
+      await testHooks.afterOwnerCheck?.('send');
+      // If ownership moved while the mail was out, the new token is never stored,
+      // so the link just sent does not work.
+      const res = await withTransaction(db, async (session) => {
+        await requireStillOwner(db, { workspaceId: workspace._id, userId, session, message: MANAGE });
+        return db.invitations.updateOne(
+          { _id: id, status: 'pending', tokenHash: inv.tokenHash },
+          { $set: { tokenHash: hashToken(token), delivery: 'system', sentAt: now, expiresAt: new Date(now.getTime() + INVITATION_TTL_MS) } },
+          { session },
+        );
+      });
       if (res.modifiedCount !== 1) throw new HttpError(409, 'not_pending', 'This invitation changed meanwhile. Reload and try again.');
       return serializeForOwner(await db.invitations.findOne({ _id: id }), now);
     },

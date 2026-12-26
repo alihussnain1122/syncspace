@@ -683,6 +683,49 @@ The first CI run for `a00987a` ([51932536438](https://github.com/alihussnain1122
 
 Not run. Docker Desktop was not running on this machine (2026-12-26): `docker info` failed with "failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine … The system cannot find the file specified." I did not start Docker Desktop, because that would also start the machine's other containers. MongoDB 7.0 compatibility is covered by the 7.0.41 in-memory replica set, locally and in CI. **Outstanding:** `npm run db:up` against the compose `mongo:7` service.
 
+## M4 review fix: owner-only changes racing an ownership transfer
+
+**Problem (found in the Batch 4 report, confirmed by tests):** adding, removing or re-roling a member, and creating, revoking or re-sending an invitation, checked ownership once, when the request arrived. A request the old owner sent just before a transfer committed could still write afterwards.
+
+**Reproduced deterministically** in `tests/integration/ownership-race.test.js`. Test-only pause points stop a request after its permission check (`afterOwnerCheck`) or inside its transaction after the new ownership check (`afterOwnerGuard`), while the test runs the transfer. With the new check switched off temporarily (the old behaviour), 11 of the file's 14 tests fail: every operation in both orders, plus the audit and removal cases. With it, all 14 pass.
+
+**Fix** (`requireStillOwner` in `server/services/workspaces.js`):
+- Each of these six writes now runs in a transaction that starts with a conditional write on the workspace record, matching only while the caller is still the owner of an active workspace (`$inc ownerWrites`).
+- Transfer and deletion write the same record, so MongoDB orders each pair:
+  - **Transfer committed first:** the late request gets **403** (404 if the workspace was deleted) and writes nothing.
+  - **Change took the record first:** the transfer retries on the write conflict until the change commits, then runs on top of it.
+- The transfer's audit record now takes the recipient's previous role from its own write, so a role change committed just before it is recorded correctly.
+- Only that workspace's record is used: changes in different workspaces never wait for each other. Leaving a workspace, which is not an owner action, is unchanged.
+
+**Tests** (14, `ownership-race.test.js`):
+- **Transfer first**, for add, role change, remove, invitation create, revoke and re-send: 403, nothing changed (no membership, same role, member still there, no invitation, still pending, same token and expiry), still exactly one owner. The new owner can then do the same thing.
+- **Change first**, for add, role change and remove: the change commits, and the transfer waits for it and then succeeds; exactly one owner; the old owner can no longer repeat it.
+- **Edge cases:**
+  - Recipient demoted first: the audit records `viewer`.
+  - Recipient removed first: the transfer fails and the owner stays the owner.
+  - Add in flight during a deletion: 404.
+  - An editor leaving during a transfer: still allowed.
+- **Unchanged:** after a transfer, the old owner (editor), a viewer and an outsider are refused (403/403/404), and the new owner manages normally. The route × role matrix and all earlier tests pass unchanged.
+
+**Behaviour and migration:**
+- No documented behaviour changes, apart from the race now being closed. In the race, the old owner's late request now gets 403 instead of succeeding.
+- Concurrent member changes in the same workspace now run one after another. Before, they were conditional writes that could each fail with 409.
+- **No migration:** `ownerWrites` is created on first use, and every workspace already has `ownerId` (Phase 1 set it at creation). The backup suite passes unchanged.
+
+**Not covered, unchanged:** emptying the trash and purging a trashed file are owner-only file actions, not membership changes. They keep their single permission check, so an old owner's purge in flight at transfer time can still complete. That has the same effect as if it had arrived a moment earlier.
+
+### Verification (review fix)
+
+| Check | Local (Windows, Chrome) | GitHub CI |
+| --- | --- | --- |
+| Vitest (with report guard) | 532/532 in 49 files, guard passed | recorded after the run |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 311/311 in 22 files, guard passed | recorded after the run |
+| Backup suite | 12/12 | recorded after the run |
+| Lint | clean | recorded after the run |
+| Production build | succeeded | recorded after the run |
+| Production E2E | 19/19 | recorded after the run |
+| Server log scan (tokens, links, addresses) | 0 of 826 lines | recorded after the run |
+
 ## M4 final report
 
 All M4 tasks are done (T1–T16, M-003, M-004, M-008):
@@ -693,6 +736,7 @@ All M4 tasks are done (T1–T16, M-003, M-004, M-008):
 | 2 | Verified identity: Q14, Q16, M-004, T10–T12, T14–T16 | `3635b30` | 51928932620 |
 | 3 | Invitations: T5, T6, T13 and the rest of T9 | `a00987a` + `27b4d92` | 51932825063 |
 | 4 | Ownership and lifecycle: T7, T8, M-003 | `d5f0fd8` | 51937764818 |
+| Review | Owner-only changes racing a transfer | see the review fix above | see the review fix above |
 
 **What M4 guarantees, as tested:**
 - Viewers cannot write through the API, the WebSocket or the keyboard.
@@ -700,12 +744,14 @@ All M4 tasks are done (T1–T16, M-003, M-004, M-008):
 - Every new membership granted by someone else needs a verified email.
 - Invitations are bound to an email address, hashed and single-use.
 - Each workspace has exactly one owner after every transfer, including concurrent ones.
+- Owner-only member and invitation changes commit only while their sender is still the owner, in either order against a transfer.
 - Deleted workspaces are unreachable at once, restorable for 30 days, and purged by the sweeper afterwards without touching other data or orphaned history.
 
 **Known limitations and open items:**
 - **Manual checks still open:** real Firefox, Safari and physical touch devices. Only Chrome and Chromium were run (locally and in CI).
 - **Docker Compose `mongo:7`:** not verified (Docker Desktop not running, see above).
-- **Member management by an outgoing owner:** an add, remove or role-change request that the old owner sent a few milliseconds before a transfer committed has already passed its permission check, and can still complete. The new owner can see and undo it, and it can never create a second owner or change the owner's role; tested races keep exactly one owner. Deletion and restore are not affected, because they require the caller to still be the owner in the same conditional update.
+- **Member management by an outgoing owner:** resolved by the review fix above (previously listed here as a limitation).
+- **Trash purge by an outgoing owner:** emptying the trash or purging a file keeps its single permission check (not a membership change, see the review fix).
 - Ownership transfer needs both sides online for the role switch to show without a reload. Offline tabs pick up the new role when they reconnect.
 - No-mail invitations are covered by integration and component tests, not by a browser E2E.
 - Local runs need `TEMP` on drive D: (drive C: has little free space).

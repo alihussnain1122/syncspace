@@ -1,7 +1,7 @@
 import * as Y from 'yjs';
 import { validateEmail, validateNodeName, validateWorkspaceName } from '../../src/shared/names.js';
 import { colorForUser } from '../../src/shared/colors.js';
-import { badRequest, conflict, HttpError, notFound } from '../lib/errors.js';
+import { badRequest, conflict, forbidden, HttpError, notFound } from '../lib/errors.js';
 import { toObjectId } from '../lib/http-utils.js';
 import { createLifecycle, inactiveConflict } from './lifecycle.js';
 import { WORKSPACE_RETENTION_MS } from './workspace-lifecycle.js';
@@ -47,6 +47,24 @@ const ownershipLimit = (name) =>
     'ownership_limit',
     `${name} already owns ${MAX_WORKSPACES_PER_USER} workspaces, the most one account can own (deleted workspaces count until they are purged). They need to delete one before they can take over this workspace.`,
   );
+/**
+ * Owner-only writes re-check ownership at commit time (M4 review of Batch 4).
+ * Call inside the transaction that makes the change, before it: a conditional
+ * write on the workspace record that matches only while the caller is still the
+ * owner of an active workspace. Ownership transfer and deletion write the same
+ * record, so MongoDB orders them with this transaction: a transfer committed
+ * first makes the guard fail (403, nothing written); a transfer that comes
+ * second waits for (retries after) this commit and sees its result. The request
+ * may have passed its permission check earlier; that check alone is not trusted.
+ */
+export async function requireStillOwner(db, { workspaceId, userId, session, message }) {
+  const res = await db.workspaces.updateOne({ _id: workspaceId, state: 'active', ownerId: userId }, { $inc: { ownerWrites: 1 } }, { session });
+  if (res.matchedCount === 1) return;
+  const ws = await db.workspaces.findOne({ _id: workspaceId }, { projection: { state: 1 }, session });
+  if (!ws || ws.state !== 'active') throw notFound('Workspace not found.');
+  throw forbidden(message);
+}
+
 const transferConflict = () => conflict('Ownership or membership changed while transferring. Reload and try again.');
 
 /**
@@ -261,14 +279,16 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
             { session },
           );
           if (demoted.modifiedCount !== 1) throw transferConflict();
-          const promoted = await db.memberships.updateOne(
+          // The role before promotion comes from this write, not the earlier read, so
+          // a role change committed just before the transfer is recorded correctly.
+          const before = await db.memberships.findOneAndUpdate(
             { workspaceId: workspace._id, userId: recipientId, role: { $in: MEMBER_ROLES } },
             { $set: { role: 'owner', roleChangedAt: now, roleChangedBy: userId } },
-            { session },
+            { session, returnDocument: 'before', projection: { role: 1 } },
           );
-          if (promoted.modifiedCount !== 1) throw transferConflict();
+          if (!before) throw transferConflict();
           await db.auditEvents.insertOne(
-            { type: 'ownership_transferred', workspaceId: workspace._id, userId: recipientId, fromUserId: userId, actor: userId.toHexString(), previousRole: target.role, createdAt: now },
+            { type: 'ownership_transferred', workspaceId: workspace._id, userId: recipientId, fromUserId: userId, actor: userId.toHexString(), previousRole: before.role, createdAt: now },
             { session },
           );
         });
@@ -328,7 +348,12 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       if (!invitee) {
         throw new HttpError(404, 'user_not_found', 'No SyncSpace account uses that email. Ask them to register first.');
       }
-      const user = await grantMembership(db, { workspaceId: workspace._id, userId: invitee._id, role: memberRole });
+      await testHooks.afterOwnerCheck?.('addMember');
+      const user = await withTransaction(db, async (session) => {
+        await requireStillOwner(db, { workspaceId: workspace._id, userId, session, message: 'Only the workspace owner can add members.' });
+        await testHooks.afterOwnerGuard?.('addMember');
+        return grantMembership(db, { workspaceId: workspace._id, userId: invitee._id, role: memberRole, session });
+      });
       return serializeMember(user, memberRole);
     },
 
@@ -351,12 +376,18 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       const user = await db.users.findOne({ _id: memberId }, { projection: { name: 1, email: 1 } });
       if (!user) throw notFound('Member not found.');
       if (target.role === newRole) return serializeMember(user, newRole);
-      // Conditional on the role read above, so a concurrent change is not overwritten silently.
-      const res = await db.memberships.updateOne(
-        { _id: target._id, role: target.role },
-        { $set: { role: newRole, roleChangedAt: new Date(), roleChangedBy: userId } },
-      );
-      if (!res.matchedCount) throw conflict('The role was changed by someone else. Reload and try again.');
+      await testHooks.afterOwnerCheck?.('changeRole');
+      await withTransaction(db, async (session) => {
+        await requireStillOwner(db, { workspaceId: workspace._id, userId, session, message: 'Only the workspace owner can change roles.' });
+        await testHooks.afterOwnerGuard?.('changeRole');
+        // Conditional on the role read above, so a concurrent change is not overwritten silently.
+        const res = await db.memberships.updateOne(
+          { _id: target._id, role: target.role },
+          { $set: { role: newRole, roleChangedAt: new Date(), roleChangedBy: userId } },
+          { session },
+        );
+        if (!res.matchedCount) throw conflict('The role was changed by someone else. Reload and try again.');
+      });
       await realtime.roleChanged(workspace._id.toHexString(), memberId.toHexString());
       return serializeMember(user, newRole);
     },
@@ -372,7 +403,19 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       } else {
         requirePermission(membership, 'members.manage', 'Only the workspace owner can remove members.');
       }
-      const res = await db.memberships.deleteOne({ workspaceId: workspace._id, userId: memberId, role: { $ne: 'owner' } });
+      const remove = (session) => db.memberships.deleteOne({ workspaceId: workspace._id, userId: memberId, role: { $ne: 'owner' } }, { session });
+      let res;
+      if (isSelf) {
+        // Leaving is not an owner action: no ownership re-check.
+        res = await remove();
+      } else {
+        await testHooks.afterOwnerCheck?.('removeMember');
+        res = await withTransaction(db, async (session) => {
+          await requireStillOwner(db, { workspaceId: workspace._id, userId, session, message: 'Only the workspace owner can remove members.' });
+          await testHooks.afterOwnerGuard?.('removeMember');
+          return remove(session);
+        });
+      }
       if (!res.deletedCount) throw notFound('Member not found.');
       // Disconnect the removed user from any open collaboration rooms.
       await realtime.memberRemoved(workspace._id.toHexString(), memberId.toHexString());
