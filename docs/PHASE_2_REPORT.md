@@ -863,17 +863,17 @@ M5 was not started as part of M4.
 - `tests/frontend/ide-shell.test.jsx` (5: quick open keyboard flow and print suppression; every palette command; viewer palette; move dialog options, request and refusal; no subfolder targets)
 - `tests/e2e/navigation.spec.js` (2, production, two contexts, keyboard only)
 
-### Verification (M5 Batch 1)
+### Verification (M5 Batch 1, commit `3ca198d`)
 
-| Check | Local (Windows, Chrome) | GitHub CI |
+| Check | Local (Windows, Chrome) | GitHub CI ([run 51947074259](https://github.com/alihussnain1122/syncspace/actions/runs/51947074259), Linux, Chromium) |
 | --- | --- | --- |
-| Vitest (with report guard) | 565/565 in 51 files, guard passed | recorded after the run |
-| Integration suite on MongoDB 7.0.41 (with report guard) | 334/334 in 23 files, guard passed | recorded after the run |
-| Backup suite | 12/12 | recorded after the run |
-| Lint | clean | recorded after the run |
-| Production build | succeeded | recorded after the run |
-| Production E2E | 21/21 (`navigation.spec.js` new) | recorded after the run |
-| Server log scan (tokens, links, addresses) | 0 of 937 lines | recorded after the run |
+| Vitest (with report guard) | 565/565 in 51 files, guard passed | 565/565 in 51 files, guard passed (benchmark included) |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 334/334 in 23 files, guard passed | 334/334 in 23 files, guard passed |
+| Backup suite | 12/12 | 12/12, guard passed |
+| Lint | clean | passed |
+| Production build | succeeded | succeeded |
+| Production E2E | 21/21 (`navigation.spec.js` new) | 21/21 |
+| Server log scan (tokens, links, addresses) | 0 of 937 lines | 0 of 930 lines |
 
 **Still open:** manual Firefox, Safari and touch checks (now also covering the new shortcuts and dialogs); Docker Compose `mongo:7` (Docker Desktop not running).
 
