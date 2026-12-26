@@ -11,7 +11,7 @@ import { API_POLICY, CSP_HEADER, createCspReportRouter, createCspReportStore } f
  * REST API mounted at /api. All handlers derive the acting user from the
  * session cookie; user/workspace ids in bodies are never trusted for authz.
  */
-export function createApiApp({ db, config, auth, workspaces, verification, logger = defaultLogger, metrics, cspReports = createCspReportStore(), buildId = 'development' }) {
+export function createApiApp({ db, config, auth, workspaces, verification, invitations, logger = defaultLogger, metrics, cspReports = createCspReportStore(), buildId = 'development' }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', false);
@@ -21,6 +21,10 @@ export function createApiApp({ db, config, auth, workspaces, verification, logge
   // per-account limit of 5 emails an hour.
   const verifyRequestLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.verifyRequestRateLimit ?? 10 });
   const verifyConfirmLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.verifyConfirmRateLimit ?? 30 });
+  // Invitations (M4-T5): creating/sending (owner), and preview/accept (token holders).
+  const inviteManageLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.inviteManageRateLimit ?? 60 });
+  const invitePreviewLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.invitePreviewRateLimit ?? 60 });
+  const inviteAcceptLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.inviteAcceptRateLimit ?? 30 });
 
   app.use((req, res, next) => {
     res.set({
@@ -93,8 +97,8 @@ export function createApiApp({ db, config, auth, workspaces, verification, logge
   app.get('/api/auth/config', (req, res) => res.json({ registrationEnabled: config.allowRegistration }));
 
   app.post('/api/auth/register', rateLimitAuth, wrap(async (req, res) => {
-    const { email, password, name } = body(req);
-    const { user, token } = await auth.register({ email, password, name });
+    const { email, password, name, invitationToken } = body(req);
+    const { user, token } = await auth.register({ email, password, name, invitationToken });
     setSessionCookie(res, token);
     res.status(201).json({ user });
   }));
@@ -146,6 +150,35 @@ export function createApiApp({ db, config, auth, workspaces, verification, logge
 
   app.post('/api/workspaces/:workspaceId/members', requireAuth, wrap(async (req, res) => {
     res.status(201).json({ member: await workspaces.addMember(req.user._id, req.params.workspaceId, body(req)) });
+  }));
+
+  // --- invitations (architecture §5.3) ---------------------------------------
+  // Owners manage them; the raw token appears only in a manual invitation's
+  // create response. Token holders preview and accept with the token in the
+  // body (links carry it in the URL fragment), never in a URL.
+  app.get('/api/workspaces/:workspaceId/invitations', requireAuth, wrap(async (req, res) => {
+    res.json({ invitations: await invitations.list(req.user._id, req.params.workspaceId), mail: { available: verification.mailAvailable() } });
+  }));
+
+  app.post('/api/workspaces/:workspaceId/invitations', requireAuth, limitWith(inviteManageLimiter), wrap(async (req, res) => {
+    const { email, role, delivery } = body(req);
+    res.status(201).json(await invitations.create(req.user._id, req.params.workspaceId, { email, role, delivery }));
+  }));
+
+  app.delete('/api/workspaces/:workspaceId/invitations/:invitationId', requireAuth, wrap(async (req, res) => {
+    res.json({ invitation: await invitations.revoke(req.user._id, req.params.workspaceId, req.params.invitationId) });
+  }));
+
+  app.post('/api/workspaces/:workspaceId/invitations/:invitationId/send', requireAuth, limitWith(inviteManageLimiter), wrap(async (req, res) => {
+    res.json({ invitation: await invitations.send(req.user._id, req.params.workspaceId, req.params.invitationId) });
+  }));
+
+  app.post('/api/invitations/preview', limitWith(invitePreviewLimiter), wrap(async (req, res) => {
+    res.json({ invitation: await invitations.preview(body(req).token) });
+  }));
+
+  app.post('/api/invitations/accept', requireAuth, limitWith(inviteAcceptLimiter), wrap(async (req, res) => {
+    res.json(await invitations.accept(req.user, body(req).token));
   }));
 
   app.patch('/api/workspaces/:workspaceId/members/:memberId', requireAuth, wrap(async (req, res) => {

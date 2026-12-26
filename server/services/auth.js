@@ -16,6 +16,8 @@ export function publicUser(user) {
 }
 
 export function createAuthService({ db, config, realtime }) {
+  // Set by create-server (the invitation service needs the mailer and metrics).
+  let invitations = null;
   async function createSession(userId) {
     // The raw token only ever lives in the cookie; the database stores its hash
     // so a leaked database dump cannot be replayed as sessions.
@@ -31,8 +33,20 @@ export function createAuthService({ db, config, realtime }) {
   }
 
   return {
-    async register({ email, password, name }) {
-      if (!config.allowRegistration) throw new HttpError(403, 'registration_disabled', 'Registration is disabled.');
+    setInvitations(service) {
+      invitations = service;
+    },
+
+    /**
+     * Public registration, or (when it is closed) registration with a usable
+     * invitation for exactly this address (M4-T6, architecture §5.3). Anything
+     * else gets Phase 1's 403 registration_disabled and creates nothing. The
+     * invitation is not used here, and the new account starts unverified.
+     */
+    async register({ email, password, name, invitationToken }) {
+      if (!config.allowRegistration && !(invitationToken && (await invitations?.allowsRegistration(invitationToken, email)))) {
+        throw new HttpError(403, 'registration_disabled', 'Registration is disabled.');
+      }
       const e = validateEmail(email);
       if (!e.ok) throw badRequest(e.error, { field: 'email' });
       const n = validateDisplayName(name);

@@ -123,7 +123,8 @@ describe('MembersDialog verification status (M4-T14)', () => {
     const rows = list.querySelectorAll('li');
     expect(rows[0].querySelector('[data-testid="unverified-badge"]')?.textContent).toBe('Unverified');
     expect(rows[1].querySelector('[data-testid="unverified-badge"]')).toBeNull();
-    expect(screen.getByText('They need a SyncSpace account with a verified email address.')).toBeTruthy();
+    // Batch 3 reworded the hint to point at invitations; it still states the verification requirement.
+    expect(screen.getByText('Adds an existing SyncSpace account with a verified email address. For anyone else, invite them by email below.')).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Email of an existing SyncSpace user'), { target: { value: 'new@example.test' } });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add' })));

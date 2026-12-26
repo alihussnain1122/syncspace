@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
 import { Avatar, Button, cx, Dialog, ErrorBanner, Spinner, TextField } from '../ui/primitives';
+import InvitationsPanel from './InvitationsPanel';
 
 const ROLE_NAMES = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' };
 const SELECT_CLASS = 'h-7 rounded-md border border-border bg-elevated px-1.5 text-xs text-fg disabled:opacity-60';
@@ -13,6 +14,9 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
   const [newRole, setNewRole] = useState('editor');
   const [changingRole, setChangingRole] = useState(null);
   const [addError, setAddError] = useState(null);
+  const [addErrorCode, setAddErrorCode] = useState(null);
+  // The invitation form's values (M4-T9); null while it is closed.
+  const [inviteDraft, setInviteDraft] = useState(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState(null);
   const [confirmRemove, setConfirmRemove] = useState(null);
@@ -38,6 +42,7 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
   async function onAdd(e) {
     e.preventDefault();
     setAddError(null);
+    setAddErrorCode(null);
     setAdding(true);
     try {
       const { member } = await api(`/api/workspaces/${workspace.id}/members`, { method: 'POST', body: { email, role: newRole } });
@@ -45,6 +50,7 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
       setEmail('');
     } catch (err) {
       setAddError(err.message);
+      setAddErrorCode(err.code ?? null);
     } finally {
       setAdding(false);
     }
@@ -124,9 +130,10 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
             onChange={(e) => {
               setEmail(e.target.value);
               setAddError(null);
+              setAddErrorCode(null);
             }}
             error={addError}
-            hint="They need a SyncSpace account with a verified email address."
+            hint="Adds an existing SyncSpace account with a verified email address. For anyone else, invite them by email below."
           />
           <select aria-label="Role for the new member" className={cx(SELECT_CLASS, 'h-9')} value={newRole} onChange={(e) => setNewRole(e.target.value)}>
             <option value="editor">Editor</option>
@@ -136,6 +143,20 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
             Add
           </Button>
         </form>
+      )}
+      {isOwner && addErrorCode === 'user_not_found' && !inviteDraft && (
+        <div className="-mt-2 mb-4">
+          <Button
+            size="sm"
+            onClick={() => {
+              setInviteDraft({ email: email.trim(), role: newRole });
+              setAddError(null);
+              setAddErrorCode(null);
+            }}
+          >
+            Invite {email.trim()} by email instead
+          </Button>
+        </div>
       )}
       {state.status === 'loading' && (
         <div className="flex items-center gap-2 py-3 text-sm text-muted" role="status">
@@ -200,6 +221,7 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
           })}
         </ul>
       )}
+      {isOwner && open && <InvitationsPanel workspace={workspace} draft={inviteDraft} setDraft={setInviteDraft} />}
     </Dialog>
   );
 }

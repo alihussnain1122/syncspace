@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, loginUrl } from '../lib/api';
+import { INVITE_PATH, storedInviteToken } from '../lib/invitation-token';
 import { FullPageMessage, Spinner } from './ui/primitives';
 
 // Opens a verification link (architecture §5.4 method A). The token arrives in
@@ -37,7 +38,7 @@ export default function VerifyEmail() {
       try {
         await api('/api/auth/verify-email/confirm', { method: 'POST', body: { token } });
         sessionStorage.removeItem(KEY);
-        setState({ status: 'verified', message: null });
+        setState({ status: 'verified', message: null, pendingInvite: Boolean(storedInviteToken()) });
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           setState({ status: 'signin', message: null });
@@ -60,7 +61,16 @@ export default function VerifyEmail() {
   }
   if (state.status === 'verified') {
     return (
-      <FullPageMessage title="Email address verified" action={<Link className="text-accent underline" href="/">Go to your workspaces</Link>}>
+      <FullPageMessage
+        title="Email address verified"
+        action={
+          state.pendingInvite ? (
+            <Link className="text-accent underline" href={INVITE_PATH}>Continue to your invitation</Link>
+          ) : (
+            <Link className="text-accent underline" href="/">Go to your workspaces</Link>
+          )
+        }
+      >
         Workspace owners can now add you to their workspaces.
       </FullPageMessage>
     );

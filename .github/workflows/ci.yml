@@ -54,12 +54,16 @@ jobs:
 
       # Restored before npm ci: mongodb-memory-server's postinstall downloads
       # mongod into MONGOMS_DOWNLOAD_DIR and skips the download on a cache hit.
+      # This job also runs tests on MongoDB 7.0 (below), so its cache holds that
+      # binary too; the key differs from the dev job's so the cache is saved with it.
       - name: Cache MongoDB binary
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /home/runner/.cache/mongodb-binaries
-          key: mongod-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: mongod-${{ runner.os }}-
+          key: mongod-with-7.0-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            mongod-with-7.0-${{ runner.os }}-
+            mongod-${{ runner.os }}-
 
       - name: Install dependencies
         run: npm ci
@@ -74,6 +78,20 @@ jobs:
       - name: Verify tests were actually executed
         if: success() || failure()
         run: node scripts/ci/check-vitest-report.js "$RUNNER_TEMP/vitest-report.json"
+
+      # M4: the oldest supported server (MongoDB 7.0, Phase 2 D2-1). The integration
+      # suite (transactions, partial unique indexes, invitation and verification
+      # state transitions) runs again on 7.0.41; invitations.test.js asserts the
+      # server it ran on really is that version.
+      - name: Integration tests on MongoDB 7.0 (Vitest)
+        if: success() || failure()
+        env:
+          MONGOMS_VERSION: 7.0.41
+        run: npx vitest run tests/integration --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-mongo7-report.json"
+
+      - name: Verify MongoDB 7.0 tests were actually executed
+        if: success() || failure()
+        run: node scripts/ci/check-vitest-report.js "$RUNNER_TEMP/vitest-mongo7-report.json"
 
       # M2-T14: backup/restore acceptance. The Database Tools are pinned and
       # checked against the SHA-256 MongoDB publishes in

@@ -3,15 +3,22 @@ import { expect } from './fixtures.js';
 
 // Reads mail the E2E server sent through SMTP to the test sink (start-server.js).
 const MAIL_DIR = 'node_modules/.cache/e2e/mail';
+/** The registration-closed instance's mailbox (production E2E only). */
+export const CLOSED_MAIL_DIR = 'node_modules/.cache/e2e-closed/mail';
 
-export function mailTo(address) {
+export function mailTo(address, dir = MAIL_DIR) {
   let files = [];
   try {
-    files = readdirSync(MAIL_DIR).sort();
+    files = readdirSync(dir).sort();
   } catch {
     return [];
   }
-  return files.map((f) => JSON.parse(readFileSync(`${MAIL_DIR}/${f}`, 'utf8'))).filter((m) => m.to.includes(address));
+  return files.map((f) => JSON.parse(readFileSync(`${dir}/${f}`, 'utf8'))).filter((m) => m.to.includes(address));
+}
+
+/** The first http(s) link in a delivered message. */
+export function linkIn(message) {
+  return /(https?:\/\/\S+)/.exec(message.text)[1];
 }
 
 /**

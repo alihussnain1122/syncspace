@@ -95,6 +95,7 @@ then reports "database unavailable" and reconnects once MongoDB is back.
 4. As Alice, create a workspace. The IDE opens with `README.md`.
 5. As Alice, click **Members** in the top bar and add Bob's email, then click **Add**.
    - Command-line alternative (development only): `npm run dev:add-member -- --email bob@example.com --workspace "My workspace"`
+   - Or invite him instead: **Members → Invite by email**, then open the link as Bob (see "Invitations" below).
 6. As Alice, click **New file** in the Explorer, type `app.js` and press Enter.
 7. As Bob, reload the workspace list, open the workspace and click `app.js`.
 8. Type in both windows. Edits appear immediately on both sides. Each window shows the other person's colored cursor with a name label, and their avatar appears in the top bar.
@@ -168,7 +169,7 @@ mongorestore --uri "mongodb://127.0.0.1:27017/?replicaSet=rs0" --archive=backups
 
 ### Verified identity and email
 
-Before someone can be **added to a workspace by another person**, their account needs a verified email address. This is checked in one place (`grantMembership`) for the Members dialog and `scripts/add-member.js`; invitation acceptance and ownership transfer will use the same check when they ship. An unverified account gets `409 email_unverified`, and the Members dialog shows the reason and an **Unverified** badge.
+Before someone can be **added to a workspace by another person**, their account needs a verified email address. This is checked in one place (`grantMembership`) for the Members dialog, invitation acceptance and `scripts/add-member.js`; ownership transfer will use the same check when it ships. An unverified account gets `409 email_unverified`, and the Members dialog shows the reason and an **Unverified** badge.
 
 **Existing accounts and memberships are not affected.** All Phase 1 accounts start unverified, and no membership or role is revoked or changed by any migration or by this rule. Unverified users keep signing in, opening and editing their workspaces exactly as before. They see a banner, "Verify your email to be added to new workspaces", and need to verify only before someone adds them somewhere new. Creating your own workspace never needs verification. Migration M-008 records how many unverified accounts hold memberships (counts only) in `migration_reports`.
 
@@ -183,6 +184,24 @@ An address is verified in one of two ways, and each writes one durable `audit_ev
   ```
 
 Without a mail transport (`MAIL_TRANSPORT=none`, the default), the banner tells users to ask an administrator. `MAIL_TRANSPORT=dev-outbox` writes messages to `.dev-outbox/` for local testing and is refused in production. Mail is never logged: log lines say only that a message was sent or failed.
+
+### Invitations
+
+Owners invite people who don't have an account yet, or who should join by email, from **Members → Invite by email**:
+
+- An invitation is for **one email address** (compared after trimming and lowercasing) and one role (editor or viewer). Only someone **signed in with exactly that address, after verifying it**, can accept. Opening the link never verifies an address by itself.
+- It works **once** and **expires after 7 days**. A new invitation to the same address replaces the pending one. The owner can **Revoke** a pending invitation, and see each one's status (pending, expired, accepted, revoked).
+- **Delivery.** With mail configured, SyncSpace emails the link (**Send it by email**), or shows it once for the owner to share (**Give me a link to share**). Only a hash of the link's token is stored, so a lost link can't be shown again: use **Email it** / **Resend** (sends a new link; older ones stop working) or **Invite again** once it has expired.
+- The link opens `/invite`, which shows the workspace, the inviter, the role and a masked address (`b•••@example.com`). The invitee signs in or creates an account, verifies the address if needed, and presses **Accept invitation**. Accepting with another account, or before verifying, is refused **without using up the invitation**. Someone who is already a member gets "already a member", and the invitation stays usable.
+- **Closed registration.** When `ALLOW_REGISTRATION=false`, an invitation still lets its invitee register, but only with the invited address (anything else gets the usual "Registration is disabled", and no account is created). The new account starts unverified, like any other.
+- The link's token travels only in the URL fragment and in request bodies, never in a URL the server sees, and is never logged. Creating, previewing and accepting invitations are rate limited.
+
+**Without mail (`MAIL_TRANSPORT=none`, operator-assisted).** Invitations are always "a link to share", and both sides are told what happens next:
+
+1. The owner creates the invitation and sends the link to the person through any channel they trust.
+2. The invitee opens it and signs in, or registers with the invited address (also when registration is closed). The page tells them an administrator must verify their address.
+3. The administrator confirms the address out of band and runs `npm run admin:verify-email -- --email <address> --reason "<how you confirmed it>" --operator <name>`. This writes an audit record.
+4. The invitee opens the link again (or presses **Check again**) and accepts.
 
 ### Orphaned history
 

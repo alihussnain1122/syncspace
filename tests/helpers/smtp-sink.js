@@ -19,6 +19,18 @@ function decodeQuotedPrintable(s) {
   return Buffer.from(bytes).toString('utf8');
 }
 
+/** Decodes RFC 2047 encoded-words (=?UTF-8?Q?...?= / =?UTF-8?B?...?=) in a header value. */
+export function decodeHeader(value) {
+  // Whitespace between two adjacent encoded-words is not part of the text.
+  const joined = value.replace(/(\?=)\s+(=\?)/g, '$1$2');
+  return joined.replace(/=\?([^?]+)\?([QqBb])\?([^?]*)\?=/g, (_, charset, enc, data) => {
+    const buf = enc.toUpperCase() === 'B'
+      ? Buffer.from(data, 'base64')
+      : Buffer.from(data.replace(/_/g, ' ').replace(/=([0-9A-Fa-f]{2})/g, (m, h) => String.fromCharCode(parseInt(h, 16))), 'latin1');
+    return buf.toString(/^utf-?8$/i.test(charset) ? 'utf8' : 'latin1');
+  });
+}
+
 /** Splits a single-part message into headers and its decoded text body. */
 export function parseMessage(raw) {
   const split = raw.indexOf('\r\n\r\n');
@@ -33,7 +45,7 @@ export function parseMessage(raw) {
   let text = bodyRaw;
   if (cte === 'quoted-printable') text = decodeQuotedPrintable(bodyRaw);
   else if (cte === 'base64') text = Buffer.from(bodyRaw.replace(/\s+/g, ''), 'base64').toString('utf8');
-  return { headers, subject: headers.subject || '', text: text.replace(/\r\n/g, '\n') };
+  return { headers, subject: decodeHeader(headers.subject || ''), text: text.replace(/\r\n/g, '\n') };
 }
 
 /**

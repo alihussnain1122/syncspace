@@ -10,6 +10,7 @@ import { createAppMetrics, upgradeResult } from './lib/metrics.js';
 import { createAuthService } from './services/auth.js';
 import { createWorkspaceService } from './services/workspaces.js';
 import { createVerificationService } from './services/verification.js';
+import { createInvitationService } from './services/invitations.js';
 import { createMailer } from './mail/index.js';
 
 /**
@@ -41,7 +42,9 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
 
   const cspReports = createCspReportStore();
   const verification = createVerificationService({ db, config, mailer, logger });
-  const api = createApiApp({ db, config, auth, workspaces, verification, logger, metrics, cspReports, buildId });
+  const invitations = createInvitationService({ db, config, mailer, metrics, logger });
+  auth.setInvitations(invitations);
+  const api = createApiApp({ db, config, auth, workspaces, verification, invitations, logger, metrics, cspReports, buildId });
   const pageCsp = pagePolicy({ production: config.production });
 
   const tracking = { logger, trustProxy: config.trustProxy === true };
@@ -83,6 +86,7 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
     auth,
     workspaces,
     verification,
+    invitations,
     mailer,
     sweeper,
     async close() {

@@ -524,3 +524,73 @@ Kept exactly as Phase 1: `trim()`, then `toLowerCase()`. There is no Unicode nor
 - No-mail screens for invitations (M4-T13) and invitation mail come with invitations.
 - Real Firefox, Safari and touch-device checks are still open.
 - The SMTP path is tested against the sink, not a real mail provider. TLS (STARTTLS/`smtps`) is configured but not exercised in tests.
+
+## M4 Batch 3: invitations (T5, T6, T13, T9 completed)
+
+### T5: invitation lifecycle
+
+- **Record** (`invitations`): workspace, normalized address (Phase 1 rule, Q16), SHA-256 of the token, role, delivery (`system` or `manual`), creator, `status` (`pending` / `accepted` / `revoked`), `createdAt`, `sentAt`, `expiresAt` (7 days), `usedAt`, `usedBy`, `revokedAt`. "Expired" is computed. M-004's indexes (unique token hash, partial unique pending address per workspace, TTL 30 days after expiry) back it.
+- **Create:** owners only. A new invitation revokes the address's previous pending one in the same transaction, and the partial unique index catches races: 6 concurrent creates left exactly one pending invitation. Inviting a current member gets 409 `already_member`. `system` delivery emails the link and never returns it; `manual` returns it once. A failed first email revokes the new invitation.
+- **Send / re-send:** always a new token and a new 7-day period (only hashes are stored). The database changes only after the SMTP server accepted the message: with a refused message (550) the old link kept working.
+- **Preview** (`POST /api/invitations/preview`): workspace name, inviter name, role, masked address (`b•••@example.test`), expiry, whether mail is available; no ids, no full address.
+- **Accept** (`POST /api/invitations/accept`, signed in): checks a usable invitation, the address, verification and existing membership, in that order. Then, in one transaction, a conditional `findOneAndUpdate` (pending, same token hash, same address, not expired) consumes it and `grantMembership` adds the member.
+  - Wrong account → 403, unverified → 403, already a member → 409: **none of them uses the invitation**, and the right, verified person accepted afterwards in each test.
+  - 12 concurrent accepts (two sessions) → exactly one 200 and one membership; the rest got `invalid_invitation` or `already_member`.
+  - A membership created between the pre-check and the grant (injected) made `grantMembership` refuse; the transaction rolled the consume back and the invitation stayed pending.
+  - Every successful acceptance passes through `grantMembership`: the test wraps the real function and finds exactly one call (inside the transaction) per success, none for refused attempts; the Batch 2 code-search test still allows no other membership insert, and a source check confirms the service only calls `grantMembership`.
+- **Uniform error:** unknown, malformed (wrong length, empty, `null`, numbers, `{ "$ne": null }`), expired, used and revoked tokens all get 400 "This invitation is invalid or has expired."
+- **Rate limits** per client address (10 minutes): 60 creates and sends, 60 previews, 30 accepts (429 tested with lowered limits). `invitations_total{result}` counts created, revoked, accepted, mismatch, unverified, already_member and invalid.
+- **No secrets in logs or responses:** list responses never contain a token or hash; only the one manual create response contains a link. Logger arguments in the integration test and the production E2E server log (621 lines, two instances) contain no token, link fragment or address.
+
+### T6: registration through an invitation
+
+- With `ALLOW_REGISTRATION=false`, registration succeeds only with a usable invitation for exactly the submitted address (after normalization). It does not use the invitation, and the account starts unverified, so it still has to verify before accepting.
+- Mismatched address, invalid, malformed, expired, revoked and used tokens: the same 403 `registration_disabled` as Phase 1, and no account (checked in the database for each case). Without a token, closed registration behaves exactly as before. With registration open, a token is neither needed nor checked.
+- The register page shows the form with an invitation note only when the tab holds an invitation and the user came from `/invite`.
+
+### T13: no mail
+
+- Invitations default to a manual link; system delivery and **Email it** get 503 `mail_unavailable`.
+- The owner's form says the link must be shared by hand and an administrator must verify the invitee; after creation it repeats the operator steps.
+- The invitee's page says "This server can't send email. Ask the workspace owner or an administrator to verify your address." and shows no Accept button. The server refuses acceptance (403 `email_unverified`, `mailAvailable: false`) until an operator verifies the address, after which the same link works.
+- README "Invitations" documents the operator-assisted workflow.
+
+### T9: invitation UI
+
+Members dialog → **Invitations** (owners only): invite form (address, role, delivery choice or no-mail notice), the one-time link with Copy, the list with status badges, **Revoke**, **Email it** / **Resend**, **Invite again** for expired invitations, and "Invite … by email instead" when an added address has no account. The `/invite` page covers signed out, wrong account (sign out), unverified (send verification email, or the no-mail text), already a member (link to the workspace) and invalid links. After verifying by mail in the same tab, the verification page offers **Continue to your invitation**. Batch 1's role badge, role picker and view-only protections are unchanged (route matrix 77/77, roles E2E passing).
+
+### Decisions and deviations
+
+Recorded under D2-8 "As implemented": an invitation never verifies an address, even when it was emailed (stricter than the architecture and M4-T6's wording, following the Batch 3 instruction); preview and accept are POST routes with the token in the body; emailing always rotates the token; the check order on accept; computed expiry; limits.
+
+### MongoDB 7.0
+
+Docker was not running on this machine, so the compose `mongo:7` container was not used. Instead the whole integration suite ran on a MongoDB **7.0.41** in-memory replica set (`MONGOMS_VERSION=7.0.41`, binary already cached): 260/260 in 19 files, including the invitation indexes, partial unique pending index, transactions and every state transition. `invitations.test.js` asserts the server version it ran on. CI now runs the same step after the main Vitest run, with its own report guard.
+
+### E2E setup
+
+Production E2E starts a second instance of the same build on port 3101 with `ALLOW_REGISTRATION=false`, its own in-memory MongoDB and SMTP sink (`playwright.config.js`, `E2E_STATE_DIR`). The spec seeds the owner directly and verifies them with the operator service, as an administrator would on a closed server. Dev-mode E2E cannot run two Next.js dev servers in one directory, so this spec is skipped there. The test SMTP sink now decodes encoded-word subjects.
+
+### Tests added or changed
+
+- `tests/integration/invitations.test.js` (31), `tests/unit/invitations.test.js` (6), `tests/frontend/invitations.test.jsx` (16), `tests/e2e/invitations.spec.js` (1)
+- `tests/integration/permissions.test.js`: the four owner invitation routes added to the route × role matrix (owner allowed, editor/viewer 403, outsider 404); the server there now has a dev-outbox mail transport so sends can run.
+- `tests/frontend/verification.test.jsx`: the members-dialog hint text changed ("Adds an existing SyncSpace account with a verified email address. For anyone else, invite them by email below."); the assertion checks the new text, so the requirement it covers still holds.
+
+### Verification (local)
+
+| Check | Local (Windows, Chrome 159) |
+| --- | --- |
+| Vitest (with report guard) | 471/471 in 45 files, 0 skipped |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 260/260 in 19 files |
+| Backup suite | 12/12 |
+| Lint | clean |
+| Production build | succeeded (new static route `/invite`) |
+| Production E2E | 17/17 (`invitations.spec.js` new) |
+| Server log scan (tokens, links, addresses) | 0 of 621 lines |
+
+**Remaining limitations:**
+- No-mail invitations are tested in integration and component tests, not in a browser E2E (both E2E instances use the SMTP sink).
+- Ownership transfer and workspace lifecycle are Batch 4.
+- Real Firefox, Safari and touch-device checks are still open.
+- Local runs needed `TEMP` on drive D: because drive C: was nearly full (167 MB free); about 2.8 GB of it is left-over in-memory MongoDB folders from interrupted test runs.

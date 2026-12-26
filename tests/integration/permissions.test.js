@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { addMember, createFile, createWorkspace, registerUser, request, startMongo, startServer, verifyEmail } from '../helpers/harness.js';
@@ -16,6 +19,7 @@ let viewer;
 let outsider;
 let ws;
 let shared; // a file every role can see
+let outbox; // dev-outbox directory (invitation mail)
 
 const call = (method, path, user, body) =>
   request(server.baseUrl, path, { method, cookie: user.cookie, ...(body !== undefined ? { body } : method === 'GET' || method === 'DELETE' ? {} : { body: {} }) });
@@ -56,6 +60,12 @@ async function workspaceWith(user, role) {
 }
 
 const W = () => `/api/workspaces/${ws.id}`;
+/** A pending invitation in the matrix workspace, created by the owner. */
+async function freshInvitation() {
+  const res = await call('POST', `${W()}/invitations`, owner, { email: `${unique('invitee')}@example.test`, delivery: 'manual' });
+  expect(res.status).toBe(201);
+  return res.json.invitation;
+}
 
 // Each row: the route as registered in server/http/app.js, how to call it as a
 // given user (with fresh targets where the call changes state), and the expected
@@ -67,6 +77,22 @@ const MATRIX = [
     route: 'POST /api/workspaces/:workspaceId/members',
     run: async (u) => call('POST', `${W()}/members`, u, { email: (await verifiedAccount(unique('Add'))).email }),
     expect: { owner: 201, editor: 403, viewer: 403, outsider: 404 },
+  },
+  { route: 'GET /api/workspaces/:workspaceId/invitations', run: (u) => call('GET', `${W()}/invitations`, u), expect: { owner: 200, editor: 403, viewer: 403, outsider: 404 } },
+  {
+    route: 'POST /api/workspaces/:workspaceId/invitations',
+    run: (u) => call('POST', `${W()}/invitations`, u, { email: `${unique('new-invitee')}@example.test` }),
+    expect: { owner: 201, editor: 403, viewer: 403, outsider: 404 },
+  },
+  {
+    route: 'DELETE /api/workspaces/:workspaceId/invitations/:invitationId',
+    run: async (u) => call('DELETE', `${W()}/invitations/${(await freshInvitation()).id}`, u),
+    expect: { owner: 200, editor: 403, viewer: 403, outsider: 404 },
+  },
+  {
+    route: 'POST /api/workspaces/:workspaceId/invitations/:invitationId/send',
+    run: async (u) => call('POST', `${W()}/invitations/${(await freshInvitation()).id}/send`, u),
+    expect: { owner: 200, editor: 403, viewer: 403, outsider: 404 },
   },
   {
     route: 'PATCH /api/workspaces/:workspaceId/members/:memberId',
@@ -119,7 +145,9 @@ const ERROR_CODE = { 400: 'invalid_request', 403: 'forbidden', 404: 'not_found' 
 
 beforeAll(async () => {
   mongod = await startMongo();
-  server = await startServer(mongod.getUri(), { dbName: 'permissions-test' });
+  outbox = await mkdtemp(path.join(tmpdir(), 'ss-perm-outbox-'));
+  // A mail transport, so invitation routes can be called for real (M4-T5).
+  server = await startServer(mongod.getUri(), { dbName: 'permissions-test', configOverrides: { mailTransport: 'dev-outbox', devOutboxDir: outbox, mailFrom: 'no-reply@localhost' } });
   owner = await registerUser(server.baseUrl, 'Owner');
   editor = await registerUser(server.baseUrl, 'Editor');
   await verifyEmail(server, editor); // M4-T16: only verified accounts can be added (Q13)
@@ -134,6 +162,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await server?.stop();
+  if (outbox) await rm(outbox, { recursive: true, force: true });
   await mongod?.stop();
 });
 

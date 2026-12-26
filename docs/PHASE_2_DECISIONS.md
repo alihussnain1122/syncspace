@@ -118,6 +118,14 @@ Emailing a manual invitation rotates the token. Only system-delivered tokens pro
 
 **Not weakened:** when no mail transport exists, invitations still require a verified email. D2-24 defines how that is achieved.
 
+**As implemented (M4 Batch 3; each point can be changed on request):**
+1. **An invitation never verifies an address, whatever its delivery mode.** Accepting always needs an account already verified by the mailed verification link or by an operator (D2-24). This is stricter than the sentence above ("only system-delivered tokens prove mailbox control") and than M4-T6's "verified and joined for a `system` invitation": it follows the Batch 3 instruction that invitation tokens must not bypass email verification. Cost: an emailed invitee also clicks one verification link.
+2. **Preview and accept are `POST /api/invitations/preview` and `POST /api/invitations/accept` with the token in the body**, instead of `GET /api/invitations/:token`, so the token never appears in a URL path, access log or browser history. Links are `/invite#token=…` (fragment, never sent to the server); the page keeps the token in the tab's `sessionStorage` across sign-in, registration and verification.
+3. **Emailing always rotates the token** (also a re-send of a `system` invitation) and starts a new 7-day period: only hashes are stored, so there is no old token to send. The database changes only after the mail server accepted the message, so a failed send leaves the invitation and its link as they were.
+4. **Order of checks on accept:** usable invitation (else the uniform 400 `invalid_invitation`), then address match (403 `invitation_email_mismatch`), then verification (403 `email_unverified`), then membership (409 `already_member`, approved default 5). None of these uses the invitation. The consume (`findOneAndUpdate` on `status: 'pending'`, token hash, address and expiry) and `grantMembership` then run in one transaction; if the grant is refused (for example a membership created in between), the consume rolls back.
+5. **Status:** `pending`, `accepted` or `revoked` are stored; "expired" is computed (a pending invitation past `expiresAt`). M-004's TTL index removes invitation records 30 days after they expire. Creating an invitation revokes any earlier pending one for the address, expired or not.
+6. **Limits (engineering defaults):** at most 100 unexpired pending invitations per workspace; per client address, 60 creates and sends, 60 previews and 30 accepts per 10 minutes. Only owners can list, create, revoke or send (`members.manage`).
+
 ## D2-9. Activity history — approved (Q11 decided: all members)
 
 **Decision:** an `activity` collection with file events (create, rename, move, trash, restore, purge) and membership events (add, remove, role change, invitation create, revoke and accept, ownership transfer, workspace deletion), kept for 90 days (TTL).
