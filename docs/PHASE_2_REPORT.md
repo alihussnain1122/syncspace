@@ -948,15 +948,15 @@ M5 Batch 2 (T4 to T8) followed after Batch 1 was accepted (next section).
 
 ### Verification (M5 Batch 2)
 
-| Check | Local (Windows, Chrome) | GitHub CI (Linux, Chromium) |
+| Check | Local (Windows, Chrome) | GitHub CI ([run 51957164094](https://github.com/alihussnain1122/syncspace/actions/runs/51957164094), commit `782416b`, Linux, Chromium) |
 | --- | --- | --- |
-| Vitest (with report guard) | 619/619 in 53 files, 0 skipped, guard passed | recorded after the run |
-| Integration suite on MongoDB 7.0.41 (with report guard) | 364/364 in 24 files, guard passed | recorded after the run |
-| Backup suite | 12/12, guard passed | recorded after the run |
-| Lint | clean | recorded after the run |
-| Production build | succeeded | recorded after the run |
-| Production E2E | 24/24 (`search.spec.js` 3 new) | recorded after the run |
-| Server log scan (tokens, links, addresses; searched text and query strings) | 0 of 1,057 lines | recorded after the run |
+| Vitest (with report guard) | 619/619 in 53 files, 0 skipped, guard passed | 619/619 in 53 files, guard passed |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 364/364 in 24 files, guard passed | 364/364 in 24 files, guard passed |
+| Backup suite | 12/12, guard passed | 12/12, guard passed |
+| Lint | clean | passed |
+| Production build | succeeded | succeeded |
+| Production E2E | 24/24 (`search.spec.js` 3 new) | 24/24 |
+| Server log scan (tokens, links, addresses; searched text and query strings) | 0 of 1,057 lines | 0 of 1,053 lines |
 
 **Before verification.** D: had 1.5 GB free because 40 leftover `mongo-mem-*` test-database folders (about 7.9 GB, from interrupted runs on Dec 25 and 26) filled `node_modules/.cache/tmp`; MongoDB refuses to start below 500 MB, so a first full run had 8 integration files time out. With approval, exactly those 40 folders were deleted after checking each held only WiredTiger test data, that every PID in their lock files was dead, no `mongod` was running and nothing in them had changed in 10 minutes. 9.4 GB free afterwards; no new folders were left by the runs above.
 
