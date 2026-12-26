@@ -804,4 +804,78 @@ All M4 tasks are done (T1–T16, M-003, M-004, M-008):
 - No-mail invitations are covered by integration and component tests, not by a browser E2E.
 - Local runs need `TEMP` on drive D: (drive C: has little free space).
 
-M5 has not been started.
+M5 was not started as part of M4.
+
+## M5 Batch 1: quick open, command palette, move (T1, T2, T3)
+
+**Scope.** The roadmap lists M5-T1 to T8 without a batch split. Batch 1 is the three navigation tasks that need no new storage (T1, T2, T3). T4 to T8 (`search_index`, indexer, rebuild script and migration, search API, search panel, staleness verifier) depend on each other and form Batch 2. No product decision was open for M5 (decisions document, "Open questions").
+
+### T1: quick open
+
+- Ctrl/⌘+P anywhere in the IDE, and inside the editor through a Monaco binding (Monaco takes the keys while it has focus, as for Ctrl+B). The browser's print dialog is suppressed.
+- Matching (`src/lib/ide/fuzzy.js`) runs on the client's own tree: no request, nothing beyond what the tree already holds.
+  - The query's characters must appear in order, case-insensitive; spaces are ignored.
+  - The score rewards matches in the file name, consecutive characters and word starts, and prefers shorter paths.
+  - With an empty query, open tabs come first, then every file by path. At most 50 results; the footer says how many more match.
+- **Benchmark:** building paths and filtering 2,000 nodes. The test asserts a median under 50 ms over 15 runs after warm-up; measured about 2.4 ms median and 7 ms worst locally.
+- The picker (`src/components/ide/Picker.jsx`) is a native `<dialog>` holding a combobox and a listbox (`aria-activedescendant`, ↑/↓, PageUp/PageDown, Enter, Esc). The same component serves the palette and the move dialog.
+
+### T2: command palette
+
+- Ctrl/⌘+Shift+P, also inside the editor.
+- The commands are `src/lib/ide/commands.js`: 13 real actions, each with a handler in `IdeApp`.
+  - Commands that cannot run are hidden: editing commands for viewers, and commands on the open file when none is open.
+  - Rename, new file and new folder start the same inline Explorer editing as the buttons, through a one-off request.
+- The frontend test enumerates the registry, runs each command through the palette UI and checks what it does. It fails if a command is added without a check.
+- **Limitation:** Firefox reserves Ctrl+Shift+P for a private window, so the palette shortcut cannot work there. The buttons and the shortcuts list still do (not manually verified, like all Firefox checks).
+
+### T3: move
+
+- **API:** `PATCH /api/files/:id` with `{ parentId }` (a folder id, or `null` for the root), permission `files.write`.
+  - A body with both `name` and `parentId` is refused (400).
+  - Rename requests are unchanged; the existing API contract is kept.
+  - Only stored records are used for checks; the client's ids are lookup keys.
+- **One transaction:**
+  1. **Workspace record write** (`$inc treeMoves`, only while active). Moves in one workspace run one at a time, so the cycle check cannot be raced by another move, and a workspace deletion is ordered against the move (404 after it). This is the same record-level mechanism as `requireStillOwner`; no other lock.
+  2. The node is re-read; it must be active (409 `already_deleted` / `deletion_in_progress`).
+  3. The target must be a folder in the same workspace (400 otherwise) and active (409).
+  4. **Cycle check** over the stored folder tree: a folder cannot go into itself or a descendant (400).
+  5. **Target folder write** (`$inc childMoves`, only while active). A folder deletion marking that folder is ordered against the move: if the deletion came first, the move gets 409; if the move came first, the deletion waits, then its subtree walk includes the moved node, which is trashed and restored with the folder. This closes a gap that the deletion's re-sweep alone left open: a move committing after the final re-sweep.
+  6. A move conditional on the parent being unchanged; a name used in the target folder gets 409 (partial unique index).
+- Then a tree-change broadcast. A move to the same folder changes nothing and broadcasts nothing.
+- Rooms are keyed by file id, so open files keep syncing and saving after a move.
+- **UI:** a **Move…** button on each Explorer row (owners and editors) and *Move the open file…* in the palette.
+  - The dialog lists the workspace root and every folder except the node itself and its subfolders; the current folder is shown but cannot be picked.
+  - Server refusals are shown in the dialog, which stays open.
+- **Tests** (`tests/integration/move.test.js`, 14):
+  - file, folder with subtree, back to root, no-op; another member's workspace channel receives the tree change;
+  - an open file keeps saving after its move;
+  - refusals: cycle (into itself, child, grandchild); malformed, unknown, file, other-workspace, number, operator-object and array targets; rename+move together; target trashed or being deleted; trashed node; name clash; viewer 403; outsider 404;
+  - races: workspace deleted after the permission check (404); A→B and B→A at once (10 rounds, one 200 and one 400, never a cycle); B→A waiting for a held A→B, then 400; target deleted first (409, node untouched); move holding the target makes the folder delete wait, then the node is trashed with it and restored with it; moves racing deletes (10 rounds); two same-named files into one folder (one 409).
+  - With the two serializing writes removed, 4 of the race tests fail; with them, all pass.
+  - Permission matrix: a move row (owner and editor 200, viewer 403, outsider 404).
+- **No migration:** `treeMoves` and `childMoves` are counters created on first use. Backups include them, and Phase 1 code ignores them.
+
+### Tests added
+
+- `tests/unit/fuzzy.test.js` (5, including the benchmark)
+- `tests/integration/move.test.js` (14) and one matrix row (4 cases) in `permissions.test.js`
+- `tests/frontend/ide-shell.test.jsx` (5: quick open keyboard flow and print suppression; every palette command; viewer palette; move dialog options, request and refusal; no subfolder targets)
+- `tests/e2e/navigation.spec.js` (2, production, two contexts, keyboard only)
+
+### Verification (M5 Batch 1)
+
+| Check | Local (Windows, Chrome) | GitHub CI |
+| --- | --- | --- |
+| Vitest (with report guard) | 565/565 in 51 files, guard passed | recorded after the run |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 334/334 in 23 files, guard passed | recorded after the run |
+| Backup suite | 12/12 | recorded after the run |
+| Lint | clean | recorded after the run |
+| Production build | succeeded | recorded after the run |
+| Production E2E | 21/21 (`navigation.spec.js` new) | recorded after the run |
+| Server log scan (tokens, links, addresses) | 0 of 937 lines | recorded after the run |
+
+**Still open:** manual Firefox, Safari and touch checks (now also covering the new shortcuts and dialogs); Docker Compose `mongo:7` (Docker Desktop not running).
+
+M5 Batch 2 (T4 to T8) has not been started.
+

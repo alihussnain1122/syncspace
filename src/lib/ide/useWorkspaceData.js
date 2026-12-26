@@ -94,6 +94,21 @@ export function useWorkspaceData({ workspaceId, ready, handleAuthError, onRefres
     [handleAuthError],
   );
 
+  /** Moves a node into a folder, or to the root with null (M5-T3). Throws on failure (the caller shows it). */
+  const moveNode = useCallback(
+    async (node, parentId) => {
+      try {
+        const { node: updated } = await api(`/api/files/${node.id}`, { method: 'PATCH', body: { parentId } });
+        setTree((t) => ({ ...t, nodes: t.nodes.map((n) => (n.id === updated.id ? updated : n)) }));
+        return updated;
+      } catch (err) {
+        if (handleAuthError(err)) return null;
+        throw err;
+      }
+    },
+    [handleAuthError],
+  );
+
   /** Deletes a node (and, for folders, its descendants); resolves with the set of removed ids. Throws on failure. */
   const deleteNode = useCallback(async (node) => {
     const { deleted } = await api(`/api/files/${node.id}`, { method: 'DELETE' });
@@ -102,7 +117,7 @@ export function useWorkspaceData({ workspaceId, ready, handleAuthError, onRefres
     return gone;
   }, []);
 
-  return { workspace, setWorkspace, tree, nodesById, loadWorkspace, refreshWorkspace, loadTree, createNode, renameNode, deleteNode };
+  return { workspace, setWorkspace, tree, nodesById, loadWorkspace, refreshWorkspace, loadTree, createNode, renameNode, moveNode, deleteNode };
 }
 
 /** Number of nodes below a folder (0 for files or no node). */

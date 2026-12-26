@@ -10,6 +10,7 @@ import {
   IconFilePlus,
   IconFolder,
   IconFolderPlus,
+  IconMove,
   IconPencil,
   IconSidebar,
   IconTrash,
@@ -129,7 +130,11 @@ export default function FileExplorer({
   onCreate,
   onRename,
   onRequestDelete,
+  onRequestMove,
   onCollapseSidebar,
+  // A one-off request from the command palette (M5-T2): { kind: 'newFile' | 'newFolder' | 'rename', id?, nonce }.
+  request,
+  onRequestHandled,
   // Viewers (M4-T9) get no create, rename or delete affordances; the server refuses them anyway.
   canEdit = true,
 }) {
@@ -199,6 +204,19 @@ export default function FileExplorer({
     if (parentId) toggle(parentId, true);
     setEditing({ mode: 'create', parentId, type });
   }
+
+  // Command palette requests: start the same inline create / rename as the buttons and F2.
+  useEffect(() => {
+    if (!request || status !== 'ready') return;
+    onRequestHandled?.(request.nonce);
+    if (request.kind === 'rename' && byId.has(request.id)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setEditing({ mode: 'rename', id: request.id });
+    } else if (request.kind === 'newFile' || request.kind === 'newFolder') {
+      startCreate(request.kind === 'newFile' ? 'file' : 'folder');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request, status]);
 
   function onTreeKeyDown(e) {
     if (editing) return;
@@ -377,6 +395,17 @@ export default function FileExplorer({
                       </IconButton>
                     </>
                   )}
+                  <IconButton
+                    label={`Move ${n.name}…`}
+                    className="h-5 w-5"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRequestMove?.(n);
+                    }}
+                  >
+                    <IconMove width={13} height={13} />
+                  </IconButton>
                   <IconButton
                     label={`Rename ${n.name} (F2)`}
                     className="h-5 w-5"

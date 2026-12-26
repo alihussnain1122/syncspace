@@ -495,6 +495,78 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       return serializeNode(await db.files.findOne({ _id: node._id }));
     },
 
+    /**
+     * Moves a node into another folder of the same workspace, or to the root
+     * (M5-T3, G5). One transaction that:
+     *  - writes the workspace record (active only), so moves in one workspace run
+     *    one at a time and the cycle check below cannot be raced by another move,
+     *    and a workspace deletion is ordered against it;
+     *  - re-reads the node (must be active: a concurrent delete wins → 409);
+     *  - checks the target folder: same workspace, active (409 if being deleted or
+     *    in the trash), and not the node itself or one of its descendants (400);
+     *  - writes the target folder (still active), so a folder deletion marking it
+     *    is ordered against the move and never leaves the moved node behind;
+     *  - moves the node, conditional on its parent being unchanged; a name taken
+     *    in the target folder is 409.
+     * The client's ids are only lookup keys: every check uses the stored records.
+     */
+    async moveNode(userId, nodeId, { parentId }) {
+      const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['active', 'deleting', 'trashed'] });
+      requirePermission(membership, 'files.write', VIEW_ONLY);
+      if (node.state !== 'active') throw inactiveConflict(node);
+      let targetId = null;
+      if (parentId !== null && parentId !== '') {
+        targetId = toObjectId(parentId);
+        if (!targetId) throw badRequest('Folder not found.', { field: 'parentId' });
+      }
+      const folderNotFound = () => badRequest('Folder not found.', { field: 'parentId' });
+      await testHooks.afterMoveAccess?.();
+      const moved = await withTransaction(db, async (session) => {
+        const ws = await db.workspaces.updateOne({ _id: node.workspaceId, state: 'active' }, { $inc: { treeMoves: 1 } }, { session });
+        if (!ws.matchedCount) throw notFound('File not found.');
+        const current = await db.files.findOne({ _id: node._id }, { session });
+        if (!current || current.state === 'purging') throw notFound('File not found.');
+        if (current.state !== 'active') throw inactiveConflict(current);
+        const sameParent = targetId ? current.parentId?.equals(targetId) : !current.parentId;
+        if (sameParent) return { node: current, changed: false };
+        if (targetId) {
+          const target = await db.files.findOne({ _id: targetId, workspaceId: node.workspaceId }, { session });
+          if (!target || target.type !== 'folder' || target.state === 'purging') throw folderNotFound();
+          if (target.state !== 'active') throw inactiveConflict(target);
+          if (current.type === 'folder') {
+            // Cycle check over the stored tree: walk up from the target to the root.
+            const folders = await db.files
+              .find({ workspaceId: node.workspaceId, type: 'folder' }, { projection: { parentId: 1 }, session })
+              .toArray();
+            const parentOf = new Map(folders.map((f) => [f._id.toHexString(), f.parentId]));
+            let cursor = target._id;
+            for (let steps = 0; cursor; steps++) {
+              if (cursor.equals(current._id)) throw badRequest('A folder cannot be moved into itself or one of its subfolders.', { field: 'parentId' });
+              if (steps > folders.length) throw conflict('The folder structure changed. Reload and try again.');
+              cursor = parentOf.get(cursor.toHexString()) ?? null;
+            }
+          }
+          const held = await db.files.updateOne({ _id: target._id, state: 'active' }, { $inc: { childMoves: 1 } }, { session });
+          if (!held.matchedCount) throw inactiveConflict(await db.files.findOne({ _id: target._id }, { projection: { state: 1 }, session }));
+        }
+        await testHooks.afterMoveHold?.();
+        try {
+          const res = await db.files.updateOne(
+            { _id: current._id, state: 'active', parentId: current.parentId ?? null },
+            { $set: { parentId: targetId, updatedAt: new Date() } },
+            { session },
+          );
+          if (!res.matchedCount) throw conflict('This item changed meanwhile. Reload and try again.');
+        } catch (err) {
+          if (err?.code === 11000) throw conflict(`"${current.name}" already exists in that folder.`);
+          throw err;
+        }
+        return { node: await db.files.findOne({ _id: current._id }, { session }), changed: true };
+      });
+      if (moved.changed) realtime.treeChanged(node.workspaceId.toHexString());
+      return serializeNode(moved.node);
+    },
+
     /** Moves the node and its subtree to the trash (M2-T9); history is kept for restore. */
     async deleteNode(userId, nodeId) {
       const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['active', 'deleting', 'trashed'] });

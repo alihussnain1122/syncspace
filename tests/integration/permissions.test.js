@@ -157,6 +157,15 @@ const MATRIX = [
     expect: { owner: 200, editor: 200, viewer: 403, outsider: 404 },
   },
   {
+    route: 'PATCH /api/files/:fileId',
+    name: 'move (M5-T3)',
+    run: async (u) => {
+      const folder = await createFile(server.baseUrl, owner, ws.id, unique('dir'), null, 'folder');
+      return call('PATCH', `/api/files/${(await freshFile()).id}`, u, { parentId: folder.id });
+    },
+    expect: { owner: 200, editor: 200, viewer: 403, outsider: 404 },
+  },
+  {
     route: 'DELETE /api/files/:fileId',
     run: async (u) => call('DELETE', `/api/files/${(await freshFile()).id}`, u),
     expect: { owner: 200, editor: 200, viewer: 403, outsider: 404 },

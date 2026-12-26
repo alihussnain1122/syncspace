@@ -27,6 +27,9 @@ export const IconFile = (p) => (
 export const IconPencil = (p) => (
   <svg {...base} {...p}><path d="M11 2.5l2.5 2.5L6 12.5l-3.2.7.7-3.2L11 2.5Z" /></svg>
 );
+export const IconMove = (p) => (
+  <svg {...base} {...p}><path d="M1.5 4.5V12a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5h-4a1 1 0 0 0-1 1ZM6 9h5M9 7l2 2-2 2" /></svg>
+);
 export const IconTrash = (p) => (
   <svg {...base} {...p}><path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v4.5M9.2 6.5v4.5" /></svg>
 );

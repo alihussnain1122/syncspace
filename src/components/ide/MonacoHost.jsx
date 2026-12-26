@@ -70,6 +70,8 @@ export default function MonacoHost({ openFiles, activeFile, session, readOnly, o
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.KeyB, () => commandsRef.current?.toggleSidebar());
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.KeyS, () => commandsRef.current?.save());
     editor.addCommand(KeyMod.Alt | KeyCode.KeyW, () => commandsRef.current?.closeTab());
+    editor.addCommand(KeyMod.CtrlCmd | KeyCode.KeyP, () => commandsRef.current?.quickOpen());
+    editor.addCommand(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyP, () => commandsRef.current?.commandPalette());
     // M3-T4: every undo/redo entry point goes to the active file's session
     // UndoManager; Monaco's own history is never used.
     const unrouteUndo = routeEditorUndo(monaco, editor, {

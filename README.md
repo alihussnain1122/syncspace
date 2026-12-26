@@ -104,6 +104,12 @@ then reports "database unavailable" and reconnects once MongoDB is back.
 11. Test going offline: in Bob's DevTools, open **Network** and set it to **Offline**. Keep typing; the status changes to *Offline*. Meanwhile Alice keeps typing. Switch Bob back to **No throttling**. Both edits merge and the status returns to *Saved*.
 12. Test access control: register a third user and paste Alice's workspace URL. You get *Workspace unavailable*, and the server refuses the WebSocket connection.
 
+### Moving around
+
+- **Ctrl/⌘ + P** — *Go to file*: type any part of a file's name or path (letters in order, e.g. `utl` finds `src/lib/util.js`), ↑/↓ to choose, Enter to open. Open files are listed first.
+- **Ctrl/⌘ + Shift + P** — *Command palette*: every IDE command (new file or folder, rename, move or delete the open file, close it, sidebar, members, trash, shortcuts, all workspaces). Commands a viewer can't use are not listed. Firefox reserves Ctrl+Shift+P for a private window; there, use the *Keyboard shortcuts* list or the buttons.
+- **Move** a file or folder with the **Move…** button on its row in the Explorer (or *Move the open file…* in the palette), then pick the destination folder. A folder moves with everything in it, open files stay open and keep syncing, and other members see the new place immediately. Moving into the folder's own subfolders, into a folder being deleted, or onto a name already used there is refused.
+
 ### Status indicator
 
 The top bar and status bar show the active file's state:
@@ -288,7 +294,7 @@ changes.
 - Passwords are hashed with scrypt. Session tokens are random, stored hashed, and sent in an httpOnly, SameSite=Lax cookie (Secure with the `__Host-` prefix in production).
 - Every API call and every WebSocket upgrade checks the session and workspace membership on the server. Room names are only lookup keys.
 - Removing a member, deleting a file, or logging out disconnects the affected live sockets immediately.
-- Deleting a file or folder moves it to the trash (Phase 2). Before the rooms close, new connections are fenced, further edits are dropped, and edits already accepted are flushed, so nothing acknowledged is lost. Concurrent deletes, renames and creates inside a folder being deleted are resolved by conditional updates: the loser gets `409`.
+- Deleting a file or folder moves it to the trash (Phase 2). Before the rooms close, new connections are fenced, further edits are dropped, and edits already accepted are flushed, so nothing acknowledged is lost. Concurrent deletes, renames, moves and creates inside a folder being deleted are resolved by conditional updates: the loser gets `409`. Moves in one workspace run one at a time, so two moves can never combine into a folder cycle.
 - **Trash:** members restore items from **Trash** in the top bar (a clashing name becomes `name (restored)`). Only the owner can delete items forever. Trash older than 30 days is purged automatically by a sweeper that also finishes any deletion or purge interrupted by a crash.
 - Each user's name and color in presence come from the server, so they can't be spoofed.
 - Self-registration is off by default in production (`ALLOW_REGISTRATION`), enforced by the API.

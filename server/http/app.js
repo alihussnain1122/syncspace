@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import { isDatabaseUnavailable } from '../db.js';
-import { HttpError } from '../lib/errors.js';
+import { badRequest, HttpError } from '../lib/errors.js';
 import { defaultLogger } from '../lib/logger.js';
 import { createRateLimiter, parseCookies, serializeCookie } from '../lib/http-utils.js';
 import { publicUser } from '../services/auth.js';
@@ -224,7 +224,15 @@ export function createApiApp({ db, config, auth, workspaces, verification, invit
   }));
 
   app.patch('/api/files/:fileId', requireAuth, wrap(async (req, res) => {
-    res.json({ node: await workspaces.renameNode(req.user._id, req.params.fileId, { name: body(req).name }) });
+    const b = body(req);
+    // M5-T3: a body with `parentId` moves the node (rename and move are separate requests).
+    if (Object.hasOwn(b, 'parentId')) {
+      if (Object.hasOwn(b, 'name')) throw badRequest('Rename and move in separate requests.');
+      if (b.parentId !== null && typeof b.parentId !== 'string') throw badRequest('Folder not found.', { field: 'parentId' });
+      res.json({ node: await workspaces.moveNode(req.user._id, req.params.fileId, { parentId: b.parentId }) });
+      return;
+    }
+    res.json({ node: await workspaces.renameNode(req.user._id, req.params.fileId, { name: b.name }) });
   }));
 
   app.delete('/api/files/:fileId', requireAuth, wrap(async (req, res) => {

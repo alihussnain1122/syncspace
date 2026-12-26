@@ -307,3 +307,152 @@ describe('IDE shell', () => {
     expect(screen.getByTestId('sidebar')).toBeTruthy();
   });
 });
+
+// --- M5-T1 to T3: quick open, command palette, move -------------------------
+describe('navigation (M5-T1, T2, T3)', () => {
+  const navNodes = [
+    { id: 'readme', parentId: null, name: 'README.md', type: 'file' },
+    { id: 'src', parentId: null, name: 'src', type: 'folder' },
+    { id: 'lib', parentId: 'src', name: 'lib', type: 'folder' },
+    { id: 'app', parentId: 'src', name: 'app.js', type: 'file' },
+    { id: 'util', parentId: 'lib', name: 'util.js', type: 'file' },
+    { id: 'docs', parentId: null, name: 'docs', type: 'folder' },
+  ];
+  let calls;
+  function mockNav({ role = 'owner', patch } = {}) {
+    calls = [];
+    global.fetch = vi.fn(async (url, init = {}) => {
+      const path = String(url);
+      const method = init.method || 'GET';
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      calls.push({ method, path, body });
+      const reply = (status, b) => ({ status, ok: status < 400, json: async () => b });
+      if (path === '/api/auth/me') return reply(200, { user });
+      if (path === '/api/workspaces/w1') return reply(200, { workspace: { id: 'w1', name: 'Demo Project', role } });
+      if (path === '/api/workspaces/w1/files') return reply(200, { nodes: navNodes });
+      if (method === 'PATCH' && patch) return patch(path, body, reply);
+      if (path === '/api/workspaces/w1/members') return reply(200, { members: [] });
+      if (path === '/api/workspaces/w1/invitations') return reply(200, { invitations: [], mail: { available: true } });
+      if (path === '/api/workspaces/w1/trash') return reply(200, { items: [] });
+      return reply(404, { error: { code: 'not_found', message: 'Not found.' } });
+    });
+  }
+  async function ready() {
+    render(<IdeApp workspaceId="w1" />);
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.file).toBe('readme'));
+  }
+  const press = (key, mods = {}) => {
+    const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
+    act(() => {
+      window.dispatchEvent(e);
+    });
+    return e;
+  };
+  const combo = (name) => screen.getByRole('combobox', { name });
+  const options = () => screen.queryAllByTestId('picker-option').map((o) => o.textContent);
+
+  it('Ctrl+P opens quick open (and stops the print dialog); typing filters, ↓ and Enter open the file', async () => {
+    mockNav();
+    await ready();
+    const e = press('p', { ctrlKey: true });
+    expect(e.defaultPrevented).toBe(true);
+    const input = combo('Go to file');
+    expect(document.activeElement).toBe(input);
+    // Open tabs first, then every file by path; folders are not listed.
+    expect(options()).toEqual(['README.mdopen', 'src/app.js', 'src/lib/util.js']);
+    fireEvent.change(input, { target: { value: 'utl' } });
+    expect(options()).toEqual(['src/lib/util.js']);
+    fireEvent.change(input, { target: { value: 'js' } });
+    expect(options()).toEqual(['src/app.js', 'src/lib/util.js']);
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(screen.getAllByTestId('picker-option')[1].getAttribute('aria-selected')).toBe('true');
+    await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.file).toBe('util'));
+    expect(screen.queryByTestId('picker')).toBeNull();
+    // Escape closes without opening anything.
+    press('P', { metaKey: true });
+    fireEvent.change(combo('Go to file'), { target: { value: 'zzz' } });
+    expect(screen.getByText('No file matches.')).toBeTruthy();
+  });
+
+  it('the palette runs every command in src/lib/ide/commands.js (each one checked by what it does)', async () => {
+    const { IDE_COMMANDS } = await import('../../src/lib/ide/commands.js');
+    const effects = {
+      quickOpen: () => expect(combo('Go to file')).toBeTruthy(),
+      newFile: () => expect(screen.getByRole('textbox', { name: 'File name' })).toBeTruthy(),
+      newFolder: () => expect(screen.getByRole('textbox', { name: 'Folder name' })).toBeTruthy(),
+      renameFile: () => expect(screen.getByRole('textbox', { name: 'File name' }).value).toBe('README.md'),
+      moveFile: () => expect(combo('Move "README.md" to…')).toBeTruthy(),
+      deleteFile: () => expect(screen.getByText('Delete file "README.md"?')).toBeTruthy(),
+      closeTab: () => expect(screen.queryByRole('tab', { name: /README.md/ })).toBeNull(),
+      toggleSidebar: () => expect(screen.queryByTestId('sidebar')).toBeNull(),
+      saveStatus: () => expect(screen.getByText(/SyncSpace saves automatically/)).toBeTruthy(),
+      members: () => expect(screen.getByText('Workspace members')).toBeTruthy(),
+      trash: () => expect(screen.getByRole('heading', { name: 'Trash' })).toBeTruthy(),
+      shortcuts: () => expect(screen.getByText('Keyboard shortcuts')).toBeTruthy(),
+      allWorkspaces: () => expect(router.push).toHaveBeenCalledWith('/'),
+    };
+    // Every registered command has a check, and nothing else is checked.
+    expect(Object.keys(effects).sort()).toEqual(IDE_COMMANDS.map((c) => c.id).sort());
+    for (const command of IDE_COMMANDS) {
+      router.push.mockReset();
+      localStorage.clear(); // open tabs are remembered per workspace; start each command from the same state
+      mockNav();
+      await ready();
+      press('P', { ctrlKey: true, shiftKey: true });
+      const input = combo('Command palette');
+      fireEvent.change(input, { target: { value: command.title } });
+      expect(options()[0]).toContain(command.title);
+      await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
+      await waitFor(() => effects[command.id](), { timeout: 2000 });
+      cleanup();
+    }
+  });
+
+  it('viewers see no editing commands in the palette, and no Move buttons', async () => {
+    mockNav({ role: 'viewer' });
+    await ready();
+    press('p', { ctrlKey: true, shiftKey: true });
+    const titles = options().join('|');
+    for (const t of ['New file', 'New folder', 'Rename the open file', 'Move the open file…', 'Delete the open file…']) expect(titles).not.toContain(t);
+    expect(titles).toContain('Go to file…');
+    expect(titles).toContain('Close the open file');
+    expect(screen.queryByRole('button', { name: /^Move / })).toBeNull();
+  });
+
+  it('the move dialog offers only valid folders, sends just the target id, and shows a refusal in place', async () => {
+    let refuse = true;
+    mockNav({
+      patch: (path, body, reply) =>
+        refuse
+          ? reply(409, { error: { code: 'conflict', message: '"lib" already exists in that folder.' } })
+          : reply(200, { node: { id: 'lib', parentId: body.parentId, name: 'lib', type: 'folder' } }),
+    });
+    await ready();
+    fireEvent.click(screen.getByTestId('tree-folder-src'));
+    fireEvent.click(screen.getByRole('button', { name: 'Move lib…' }));
+    const input = combo('Move "lib" to…');
+    // Not itself; its current folder (src) is listed but cannot be picked.
+    expect(options()).toEqual(['Workspace root', 'docs', 'srccurrent folder']);
+    const current = screen.getAllByTestId('picker-option')[2];
+    expect(current.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.change(input, { target: { value: 'doc' } });
+    await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
+    expect(calls.find((c) => c.method === 'PATCH')).toEqual({ method: 'PATCH', path: '/api/files/lib', body: { parentId: 'docs' } });
+    expect((await screen.findByRole('alert')).textContent).toContain('already exists');
+    expect(combo('Move "lib" to…')).toBeTruthy();
+    refuse = false;
+    await act(async () => fireEvent.keyDown(combo('Move "lib" to…'), { key: 'Enter' }));
+    await waitFor(() => expect(screen.queryByTestId('picker')).toBeNull());
+    // The tree shows lib under docs now.
+    fireEvent.click(screen.getByTestId('tree-folder-docs'));
+    expect(screen.getByTestId('tree-folder-lib')).toBeTruthy();
+  });
+
+  it('a folder cannot be moved into its own subfolders: they are not offered', async () => {
+    mockNav();
+    await ready();
+    fireEvent.click(screen.getByRole('button', { name: 'Move src…' }));
+    expect(options()).toEqual(['Workspace rootcurrent folder', 'docs']);
+  });
+});

@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, loginUrl } from '../../lib/api';
 import { uniqueUsers, useAwarenessPeers, useRoomState, useRoomStatus } from '../../lib/collab/hooks';
+import { availableCommands } from '../../lib/ide/commands';
 import { useFileSessions } from '../../lib/ide/useFileSessions';
 import { useIdeShortcuts } from '../../lib/ide/useIdeShortcuts';
 import { useTabs } from '../../lib/ide/useTabs';
@@ -19,6 +20,7 @@ import EditorTabs from './EditorTabs';
 import ExplorerDrawer from './ExplorerDrawer';
 import FileExplorer, { pathOf } from './FileExplorer';
 import MembersDialog from './MembersDialog';
+import { CommandPalette, MoveDialog, QuickOpen } from './NavigationDialogs';
 import TrashDialog from './TrashDialog';
 import StatusBar from './StatusBar';
 import TopBar from './TopBar';
@@ -33,6 +35,8 @@ const MonacoHost = dynamic(() => import('./MonacoHost'), {
 });
 
 const SHORTCUTS = [
+  ['Ctrl/⌘ + P', 'Go to file (quick open)'],
+  ['Ctrl/⌘ + Shift + P', 'Command palette'],
   ['Ctrl/⌘ + B', 'Show or hide the sidebar'],
   ['Alt + W', 'Close the active tab'],
   ['Alt + 1…9', 'Switch to tab 1–9'],
@@ -56,6 +60,10 @@ export default function IdeApp({ workspaceId }) {
   const [membersOpen, setMembersOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  // M5: quick open, command palette, move dialog, and palette requests to the Explorer.
+  const [picker, setPicker] = useState(null); // 'quickOpen' | 'palette' | null
+  const [moveTarget, setMoveTarget] = useState(null);
+  const [explorerRequest, setExplorerRequest] = useState(null);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [deleteState, setDeleteState] = useState({ busy: false, error: null });
   const [cursor, setCursor] = useState(null);
@@ -74,7 +82,7 @@ export default function IdeApp({ workspaceId }) {
   const onRefreshError = useCallback((text) => setToast({ kind: 'error', text }), []);
 
   // --- workspace + file tree, tabs, sessions, presence (src/lib/ide) ----------
-  const { workspace, setWorkspace, tree, nodesById, loadWorkspace, refreshWorkspace, loadTree, createNode, renameNode, deleteNode } = useWorkspaceData({
+  const { workspace, setWorkspace, tree, nodesById, loadWorkspace, refreshWorkspace, loadTree, createNode, renameNode, moveNode, deleteNode } = useWorkspaceData({
     workspaceId,
     ready: session.status === 'ready',
     handleAuthError,
@@ -150,6 +158,8 @@ export default function IdeApp({ workspaceId }) {
   const commands = useMemo(
     () => ({
       toggleSidebar: () => setSidebarOpen((o) => !o),
+      quickOpen: () => setPicker('quickOpen'),
+      commandPalette: () => setPicker('palette'),
       closeTab: () => activeId && closeTab(activeId),
       save: () => {
         const st = activeSession?.getStatus();
@@ -162,6 +172,31 @@ export default function IdeApp({ workspaceId }) {
     [activeId, closeTab, activeSession],
   );
   useIdeShortcuts({ commands, tabs, setActiveId });
+
+  // --- command palette (M5-T2): one handler per command in src/lib/ide/commands.js
+  const activeNodeForCommands = activeId ? nodesById.get(activeId) : null;
+  const askExplorer = (kind, id) => {
+    setSidebarOpen(true);
+    setExplorerRequest({ kind, id, nonce: Math.random() });
+  };
+  const COMMAND_HANDLERS = {
+    quickOpen: commands.quickOpen,
+    newFile: () => askExplorer('newFile'),
+    newFolder: () => askExplorer('newFolder'),
+    renameFile: () => askExplorer('rename', activeId),
+    moveFile: () => setMoveTarget(activeNodeForCommands),
+    deleteFile: () => {
+      setDeleteState({ busy: false, error: null });
+      setPendingDelete(activeNodeForCommands);
+    },
+    closeTab: commands.closeTab,
+    toggleSidebar: commands.toggleSidebar,
+    saveStatus: commands.save,
+    members: () => setMembersOpen(true),
+    trash: () => setTrashOpen(true),
+    shortcuts: () => setShortcutsOpen(true),
+    allWorkspaces: () => router.push('/'),
+  };
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -251,6 +286,9 @@ export default function IdeApp({ workspaceId }) {
         setDeleteState({ busy: false, error: null });
         setPendingDelete(node);
       }}
+      onRequestMove={setMoveTarget}
+      request={explorerRequest}
+      onRequestHandled={(nonce) => setExplorerRequest((r) => (r?.nonce === nonce ? null : r))}
       onCollapseSidebar={closeSidebar}
       canEdit={canEdit}
     />
@@ -320,6 +358,16 @@ export default function IdeApp({ workspaceId }) {
           {toast.text}
         </div>
       )}
+
+      {picker === 'quickOpen' && <QuickOpen nodes={tree.nodes} openTabs={tabs} onOpen={openFile} onClose={() => setPicker(null)} />}
+      {picker === 'palette' && (
+        <CommandPalette
+          commands={availableCommands({ canEdit, hasFile: Boolean(activeNodeForCommands) })}
+          onRun={(id) => COMMAND_HANDLERS[id]()}
+          onClose={() => setPicker(null)}
+        />
+      )}
+      {moveTarget && <MoveDialog node={moveTarget} nodes={tree.nodes} onMove={moveNode} onClose={() => setMoveTarget(null)} />}
 
       <TrashDialog open={trashOpen} onClose={() => setTrashOpen(false)} workspace={workspace.data} />
       <MembersDialog
