@@ -23,6 +23,8 @@
     "dev:add-member": "node scripts/add-member.js",
     "admin:verify-email": "node scripts/verify-email.js",
     "admin:audit": "node scripts/audit.js",
+    "search:rebuild": "node scripts/rebuild-search-index.js",
+    "search:check": "node scripts/check-search-index.js",
     "postinstall": "patch-package --error-on-fail --error-on-warn"
   },
   "dependencies": {

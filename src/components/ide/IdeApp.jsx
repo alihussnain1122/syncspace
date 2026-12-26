@@ -21,6 +21,7 @@ import ExplorerDrawer from './ExplorerDrawer';
 import FileExplorer, { pathOf } from './FileExplorer';
 import MembersDialog from './MembersDialog';
 import { CommandPalette, MoveDialog, QuickOpen } from './NavigationDialogs';
+import SearchPanel from './SearchPanel';
 import TrashDialog from './TrashDialog';
 import StatusBar from './StatusBar';
 import TopBar from './TopBar';
@@ -37,6 +38,7 @@ const MonacoHost = dynamic(() => import('./MonacoHost'), {
 const SHORTCUTS = [
   ['Ctrl/⌘ + P', 'Go to file (quick open)'],
   ['Ctrl/⌘ + Shift + P', 'Command palette'],
+  ['Ctrl/⌘ + Shift + F', 'Search in files'],
   ['Ctrl/⌘ + B', 'Show or hide the sidebar'],
   ['Alt + W', 'Close the active tab'],
   ['Alt + 1…9', 'Switch to tab 1–9'],
@@ -64,6 +66,11 @@ export default function IdeApp({ workspaceId }) {
   const [picker, setPicker] = useState(null); // 'quickOpen' | 'palette' | null
   const [moveTarget, setMoveTarget] = useState(null);
   const [explorerRequest, setExplorerRequest] = useState(null);
+  // M5-T7: the sidebar shows the Explorer or Search; a chosen result asks the
+  // editor to reveal its line once the file is shown.
+  const [sidebarView, setSidebarView] = useState('explorer');
+  const [searchFocus, setSearchFocus] = useState(null);
+  const [reveal, setReveal] = useState(null);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [deleteState, setDeleteState] = useState({ busy: false, error: null });
   const [cursor, setCursor] = useState(null);
@@ -160,6 +167,11 @@ export default function IdeApp({ workspaceId }) {
       toggleSidebar: () => setSidebarOpen((o) => !o),
       quickOpen: () => setPicker('quickOpen'),
       commandPalette: () => setPicker('palette'),
+      searchFiles: () => {
+        setSidebarOpen(true);
+        setSidebarView('search');
+        setSearchFocus(Math.random());
+      },
       closeTab: () => activeId && closeTab(activeId),
       save: () => {
         const st = activeSession?.getStatus();
@@ -181,6 +193,7 @@ export default function IdeApp({ workspaceId }) {
   };
   const COMMAND_HANDLERS = {
     quickOpen: commands.quickOpen,
+    searchFiles: commands.searchFiles,
     newFile: () => askExplorer('newFile'),
     newFolder: () => askExplorer('newFolder'),
     renameFile: () => askExplorer('rename', activeId),
@@ -266,6 +279,17 @@ export default function IdeApp({ workspaceId }) {
   const readOnly = !activeState || activeSession.isReadOnly();
   const canEdit = role === 'owner' || role === 'editor';
 
+  const openSearchMatch = ({ fileId, line, column, length }) => {
+    const node = nodesById.get(fileId);
+    if (!node) {
+      setToast({ kind: 'error', text: 'That file is no longer available.' });
+      return;
+    }
+    openFile(node);
+    setReveal({ fileId, line, column, length, nonce: Math.random() });
+    if (!wide) closeSidebar();
+  };
+
   const explorer = (
     <FileExplorer
       workspaceName={workspace.data?.name}
@@ -294,6 +318,35 @@ export default function IdeApp({ workspaceId }) {
     />
   );
 
+  // Both views stay mounted (the Explorer keeps its expanded folders, Search its results).
+  const viewButton = (view, label) => (
+    <button
+      type="button"
+      aria-pressed={sidebarView === view}
+      onClick={() => {
+        setSidebarView(view);
+        if (view === 'search') setSearchFocus(Math.random());
+      }}
+      className={`flex-1 px-3 py-1.5 text-xs font-medium ${sidebarView === view ? 'border-b-2 border-accent text-fg' : 'text-muted hover:text-fg'}`}
+    >
+      {label}
+    </button>
+  );
+  const sidebar = (
+    <div className="flex h-full flex-col">
+      <div className="flex shrink-0 border-b border-border" role="group" aria-label="Sidebar view">
+        {viewButton('explorer', 'Explorer')}
+        {viewButton('search', 'Search')}
+      </div>
+      <div className="min-h-0 flex-1" hidden={sidebarView !== 'explorer'}>
+        {explorer}
+      </div>
+      <div className="min-h-0 flex-1" hidden={sidebarView !== 'search'}>
+        <SearchPanel workspaceId={workspaceId} nodesById={nodesById} focusRequest={searchFocus} onOpenMatch={openSearchMatch} onAuthError={handleAuthError} />
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex h-full flex-col" data-testid="ide">
       <TopBar
@@ -310,10 +363,10 @@ export default function IdeApp({ workspaceId }) {
       <div className="flex min-h-0 flex-1">
         {sidebarOpen && wide && (
           <aside className="w-64 shrink-0 border-r border-border bg-panel lg:w-72" data-testid="sidebar">
-            {explorer}
+            {sidebar}
           </aside>
         )}
-        {sidebarOpen && !wide && <ExplorerDrawer onClose={closeSidebar}>{explorer}</ExplorerDrawer>}
+        {sidebarOpen && !wide && <ExplorerDrawer onClose={closeSidebar}>{sidebar}</ExplorerDrawer>}
         <main className="flex min-w-0 flex-1 flex-col bg-[#16171b]">
           <EditorTabs tabs={tabItems} activeId={activeId} getSession={getSession} onSelect={setActiveId} onClose={closeTab} />
           <div className="relative min-h-0 flex-1">
@@ -325,6 +378,8 @@ export default function IdeApp({ workspaceId }) {
               readOnly={readOnly}
               onCursor={setCursor}
               commands={commands}
+              reveal={reveal}
+              onRevealed={(nonce) => setReveal((r) => (r?.nonce === nonce ? null : r))}
             />
             {activeSession && <EditorOverlay session={activeSession} onCloseTab={() => closeTab(activeId)} onDiscard={() => discardSession(activeId)} />}
             {!activeId && (

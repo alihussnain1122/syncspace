@@ -170,6 +170,12 @@ const MATRIX = [
     run: async (u) => call('DELETE', `/api/files/${(await freshFile()).id}`, u),
     expect: { owner: 200, editor: 200, viewer: 403, outsider: 404 },
   },
+  {
+    route: 'GET /api/workspaces/:workspaceId/search',
+    name: 'search (M5-T6)',
+    run: (u) => call('GET', `${W()}/search?q=Welcome`, u),
+    expect: { owner: 200, editor: 200, viewer: 200, outsider: 404 },
+  },
   { route: 'GET /api/workspaces/:workspaceId/trash', run: (u) => call('GET', `${W()}/trash`, u), expect: { owner: 200, editor: 200, viewer: 200, outsider: 404 } },
   {
     route: 'POST /api/files/:fileId/restore',

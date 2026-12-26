@@ -877,5 +877,98 @@ M5 was not started as part of M4.
 
 **Still open:** manual Firefox, Safari and touch checks (now also covering the new shortcuts and dialogs); Docker Compose `mongo:7` (Docker Desktop not running).
 
-M5 Batch 2 (T4 to T8) has not been started.
+M5 Batch 2 (T4 to T8) followed after Batch 1 was accepted (next section).
+
+## M5 Batch 2: search (T4 to T8)
+
+**Scope.** The remaining M5 tasks as one search system, within architecture §4 and D2-6: a derived `search_index` collection, a live indexer fed by rooms, a rebuild script and migration M-007, the search API, the search panel, and a staleness checker with a repairing background verifier. Engineering defaults within that design are recorded as D2-27.
+
+### Architecture
+
+- **Entry** (`search_index`, `_id` = file id): `workspaceId`, `text`, `chars`, `textHash` (SHA-256), `logCursor` (the `_id` of the newest `doc_updates` row the text reflects), `indexedAt`. Index `search_index_workspace` on `workspaceId`.
+- **One write rule for everyone** (`writeEntry`): `updateOne({ _id, $or: [{ logCursor: { $lt: cursor } }, { logCursor: { $exists: false } }] }, …, { upsert: true })`; a duplicate-key error means a newer (or equal) entry exists and the write is skipped. Repairs use `$lte`. So the live indexer, the rebuild and the verifier can run at once: an entry only moves forward, and `_id` = file id rules out duplicates.
+- **History cursor.** `RoomPersistence` now keeps `lastCursor`: set at load (newest row), after each flush (the inserted id; the last one for an `insertMany` batch) and after compaction (the compacted row). Nothing else in persistence changed.
+- **Live path** (T4): Room calls `indexer.persisted(room)` after each successful flush; persistence never waits for it. After 1.5 s the indexer reads the room's text and cursor in the same tick, **only if nothing is unsaved** (`!persistence.hasPending`), so the text is exactly what the cursor covers. Closing an idle room indexes once more after its final flush, and so does a deletion drain (file or workspace), awaited after the drain's final flush and before the file can be trashed. Without that, a file deleted within the delay kept an entry missing its last edits until the verifier ran, so a restored file was not fully searchable (found in the Batch 2 review; the test fails without the change). `Room.destroy` cancels the timer and waits for an in-flight write, so after a deletion drain no live write for that file can happen. Failures are logged as `search.index_failed` with the file id and error name/code only and retried (5 s doubling to 60 s); saving is never affected.
+- **History path** (rebuild, verifier, repairs): `textFromLog` reads the file's rows in **one snapshot read** (a compaction inserts the full state and then deletes older rows; a plain cursor could see neither), applies them to a temporary `Y.Doc`, and writes conditionally. It first re-checks that the file is still indexable and its workspace is not purging.
+- **Lifecycle.**
+  - Renames and moves change nothing in the index: paths are resolved from `files` at query time.
+  - Trash keeps the entry (never returned); restore therefore needs nothing.
+  - File purge and workspace purge already delete the entries (`lifecycle.js`, `workspace-lifecycle.js`).
+  - Workspace creation writes the README's entry in the same transaction as its history.
+  - Folders are not indexed.
+- **Query** (T6): `$regex` (escaped, case-insensitive) on the workspace's entries, `maxTimeMS` 2 s, at most 101 entries read. Each hit is joined to the workspace's **active** file nodes read at query time and must resolve to a path in the active tree; matches are computed in Node (1-based line and UTF-16 column, at most 20 per file, 160-character previews). Isolation therefore does not depend on the index being correct.
+
+### Security and data integrity
+
+- Workspace isolation: membership check first (outsiders get 404 whatever the query), then the entry filter by workspace, then the join on that workspace's active files. A test forges an entry pointing at workspace A for a file of workspace B: it is not returned. With the join and the path check both removed, the trash and isolation tests fail.
+- Deleted, deleting, trashed, purging and purged files never appear (join on `state: 'active'`, plus ancestors resolved through active folders only).
+- Only the minimum leaves the server: `fileId`, `path`, and per match `line`, `column`, `length`, `preview`, `previewOffset`, `previewLength`. Previews are part of files the caller can already read.
+- No text in logs or reports: index failures, rebuild progress and checker reports carry ids, counts and error codes. Query strings are never in access logs (normalized paths only). A test types a marker word, injects index failures and asserts the word appears in no log line.
+- Rate limit: 60 searches per minute per account (429 with `Retry-After`). Query: one string, trimmed, 1 to 200 characters, no control characters; 400 otherwise.
+- `doc_updates` and `files` are never written by search code. The rebuild and checker tests compare a digest of every history row before and after.
+
+### Concurrency
+
+- Live writes vs rebuild: a rebuild that read older history is skipped by the cursor condition, forced or not (test).
+- Shuffled concurrent writers: the newest cursor always wins, one entry (test).
+- Unsaved text: with a write held and newer text not yet flushed, the entry gets only the saved text; an explicit pass while edits are pending writes nothing (test).
+- Deletion vs in-flight write: a held index write makes the deletion drain wait; after it, the owner purges and nothing writes the entry back (test).
+- Purging file or workspace: history-based indexing returns `gone` (test). The remaining window (a history-based write passing that check just before a purge starts) can only leave an orphan entry, never visible, removed by the verifier (D2-27).
+- Checks during editing: five deep, repairing checks run while a user types 20 lines; the final entry equals the document (test).
+
+### T5 and T8 operations
+
+- `scripts/rebuild-search-index.js [--workspace <id>] [--force]` (`npm run search:rebuild`) and `scripts/check-search-index.js [--workspace <id>] [--deep] [--repair] [--out <file>]` (`npm run search:check`). Usage, output and exit codes: README "Search index".
+- Interrupted rebuild: every entry write is atomic, so an interruption leaves complete entries only; a rerun skips current ones. Test: crash after 2 of 6 files, rerun reports 2 current and 4 written, entries identical to the live ones, no duplicates.
+- Checker kinds: missing, stale, ahead, corrupt (hash or length), workspace_mismatch, content_mismatch (`--deep`), orphan. Repairs replace an entry only if it is unchanged since it was read (a concurrent live write is kept). Test: all seven seeded kinds detected, index/history/files unchanged by the read-only pass, all repaired, a second deep check finds none.
+- Background verifier: a repairing pass every 30 minutes (not at startup), skipping files with a live room (test: the stale live file is counted as `live` and caught up by its next save).
+
+### Migration and indexes
+
+- **M-007-search-index** (appended to `MIGRATIONS`): creates `search_index_workspace` (`{ workspaceId: 1 }`), then runs the rebuild (skipped with `SEARCH_INDEX=off`). Idempotent (test runs it twice), verify checks the index. Derived data only, so no backup marker is required; rollback is dropping `search_index`.
+- No other schema change. `lastCursor` is in memory only.
+
+### UI (T7)
+
+- **Explorer / Search** buttons at the top of the sidebar (pressed-state buttons, not tabs: the editor tabs own that role); both views stay mounted. Ctrl/⌘+Shift+F (also inside Monaco) and the palette command *Search in files* open Search with the box focused.
+- States: hint, *Searching…*, results with counts and a truncation note, *No results*, *Search is turned off on this server*, errors (including rate limit and timeout) with Retry, and the 200-character limit (no request sent).
+- Keyboard: ↓ into the results, ↑/↓/Home/End, Enter opens, Esc back to the box (Esc in the box clears it), Enter in the box searches again (results are a snapshot; nothing polls).
+- Opening goes through the existing tab flow, so an open file keeps its session (no new session, no reload, unsaved edits and sync untouched; frontend and E2E tests). MonacoHost then selects the match once the content is there. The selection is applied after the Yjs transaction that delivers the content, because `anchorLocalCursor` restores the caret at the end of remote transactions (found by the E2E).
+- Viewers can search and open files read-only (frontend test and E2E as a viewer).
+
+### Tests added
+
+- `tests/integration/search.test.js` (26): live index (5), lifecycle consistency (6), API (6), rebuild (4), checker and verifier (3), M-007 (1), `SEARCH_INDEX=off` (1).
+- `tests/unit/search-query.test.js` (18): query normalisation, escaping, match positions, previews, hash.
+- `tests/frontend/ide-shell.test.jsx`: 5 search-panel tests, and *Search in files* added to the palette's every-command test.
+- `permissions.test.js`: search row (owner, editor, viewer 200; outsider 404).
+- `tests/unit/persistence.test.js`: the cursor follows flushes (including a split `insertMany` batch) and compaction. The test's fake `insertMany` now returns `insertedIds` like the driver; persistence treats a missing id as an unknown cursor (indexing waits) instead of failing.
+- `tests/e2e/search.spec.js` (3, production, two contexts).
+- **Guards proven:** without the drain-time index write, the restore test fails (the entry lacks the last edits). With the cursor condition, the destroy-time release and the active join disabled, 4 tests fail; with the active join and the path check disabled, the trash and isolation tests fail. With them, all pass.
+
+### Verification (M5 Batch 2)
+
+| Check | Local (Windows, Chrome) | GitHub CI (Linux, Chromium) |
+| --- | --- | --- |
+| Vitest (with report guard) | 619/619 in 53 files, 0 skipped, guard passed | recorded after the run |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 364/364 in 24 files, guard passed | recorded after the run |
+| Backup suite | 12/12, guard passed | recorded after the run |
+| Lint | clean | recorded after the run |
+| Production build | succeeded | recorded after the run |
+| Production E2E | 24/24 (`search.spec.js` 3 new) | recorded after the run |
+| Server log scan (tokens, links, addresses; searched text and query strings) | 0 of 1,057 lines | recorded after the run |
+
+**Before verification.** D: had 1.5 GB free because 40 leftover `mongo-mem-*` test-database folders (about 7.9 GB, from interrupted runs on Dec 25 and 26) filled `node_modules/.cache/tmp`; MongoDB refuses to start below 500 MB, so a first full run had 8 integration files time out. With approval, exactly those 40 folders were deleted after checking each held only WiredTiger test data, that every PID in their lock files was dead, no `mongod` was running and nothing in them had changed in 10 minutes. 9.4 GB free afterwards; no new folders were left by the runs above.
+
+**Frozen-tab test (M4-T4) failure in that run.** Not a resource fluke and not an app bug: a test race. `useFileSessions` creates the session in a passive effect and only the following re-render makes it the active session the top bar subscribes to; the test waited for the session to be constructed, then updated it at once, so under load the update could land before that re-render and the indicator still showed the workspace channel ("Connecting…"). Reproduced deterministically (3 of 3) by resuming the test in a microtask right after construction. Fix: wait until the editor shows the session (`data-has-session="true"`), the same wait two earlier tests in the file already used; applied also to the viewer and role-change tests, which had the same exposure (the viewer one's read-only check could even pass without an active session). With the forced timing the fixed test passes 3 of 3. No assertion was removed or loosened.
+
+### Limitations and deferred work
+
+- Literal, case-insensitive substring search only (no regex, whole-word or case-sensitive modes, no replace). A `$regex` scan reads every entry of the workspace; fine at the 2,000-node workspace limit, bounded by `maxTimeMS`.
+- Results reflect saved text; text typed but not yet saved is not searchable, and the index trails "Saved" by about 1.5 s.
+- An orphan entry can survive a purge race until the next verifier pass (invisible to queries).
+- After `SEARCH_INDEX=off` → `on`, entries catch up through the rebuild script or the 30-minute verifier.
+- Manual Firefox, Safari and touch checks still outstanding (including Ctrl/⌘+Shift+F; Firefox does not reserve it). Docker Compose `mongo:7` still not run (Docker Desktop not running).
+
+M6 has not been started.
 

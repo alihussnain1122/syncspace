@@ -12,6 +12,8 @@ import { createWorkspaceService } from './services/workspaces.js';
 import { createVerificationService } from './services/verification.js';
 import { createInvitationService } from './services/invitations.js';
 import { createMailer } from './mail/index.js';
+import { createSearchIndexer } from './search/indexer.js';
+import { startSearchVerifier } from './search/rebuild.js';
 
 /**
  * Composes the backend: REST API (/api), collaboration WebSocket (/collab)
@@ -38,11 +40,26 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
   let collab;
   const metrics = createAppMetrics({ rooms: () => collab?.rooms.values() ?? [] });
   const auth = createAuthService({ db, config, realtime });
-  const workspaces = createWorkspaceService({ db, realtime, logger, metrics, reportDir: config.backupDir });
-  collab = createCollabServer({ db, auth, config, logger, metrics });
+  const workspaces = createWorkspaceService({ db, realtime, logger, metrics, reportDir: config.backupDir, indexSearch: config.searchIndex !== false });
+  // Search (M5): live indexer fed by rooms after each flush, and a repairing
+  // verifier every 30 minutes for files without a live room (architecture §4).
+  const indexer = createSearchIndexer({
+    db,
+    logger,
+    metrics,
+    enabled: config.searchIndex !== false,
+    // Tests shorten these; production uses the defaults.
+    ...(config.searchIndexDelayMs ? { delayMs: config.searchIndexDelayMs } : {}),
+    ...(config.searchIndexRetryMs ? { retryMinMs: config.searchIndexRetryMs } : {}),
+  });
+  collab = createCollabServer({ db, auth, config, logger, metrics, indexer });
   realtimeRef.current = collab.realtime;
   // Lifecycle sweeper (M2-T11/T12): startup recovery now, then every 10 minutes.
   const sweeper = startSweeper ? workspaces.lifecycle.startSweeper() : null;
+  const searchVerifier =
+    startSweeper && config.searchIndex !== false
+      ? startSearchVerifier(db, { isLive: (fileId) => collab.rooms.has(`file:${fileId}`), intervalMs: config.searchVerifyIntervalMs, logger, metrics })
+      : null;
 
   const cspReports = createCspReportStore();
   const verification = createVerificationService({ db, config, mailer, logger });
@@ -93,8 +110,11 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
     invitations,
     mailer,
     sweeper,
+    indexer,
+    searchVerifier,
     async close() {
       await sweeper?.stop();
+      await searchVerifier?.stop();
       await collab.close();
       await new Promise((resolve) => server.close(() => resolve()));
       mailer.close();

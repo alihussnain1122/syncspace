@@ -14,7 +14,7 @@ import { languageForFile } from '../../shared/languages.js';
  * the active tab's model is bound to its Y.Text with y-monaco, which also
  * renders remote cursors/selections from Yjs Awareness.
  */
-export default function MonacoHost({ openFiles, activeFile, session, readOnly, onCursor, commands }) {
+export default function MonacoHost({ openFiles, activeFile, session, readOnly, onCursor, commands, reveal, onRevealed }) {
   const containerRef = useRef(null);
   const editorRef = useRef(null);
   const modelsRef = useRef(new Map());
@@ -72,6 +72,7 @@ export default function MonacoHost({ openFiles, activeFile, session, readOnly, o
     editor.addCommand(KeyMod.Alt | KeyCode.KeyW, () => commandsRef.current?.closeTab());
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.KeyP, () => commandsRef.current?.quickOpen());
     editor.addCommand(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyP, () => commandsRef.current?.commandPalette());
+    editor.addCommand(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF, () => commandsRef.current?.searchFiles());
     // M3-T4: every undo/redo entry point goes to the active file's session
     // UndoManager; Monaco's own history is never used.
     const unrouteUndo = routeEditorUndo(monaco, editor, {
@@ -159,6 +160,52 @@ export default function MonacoHost({ openFiles, activeFile, session, readOnly, o
   useEffect(() => {
     editorRef.current?.updateOptions({ readOnly: !!readOnly, domReadOnly: !!readOnly });
   }, [readOnly]);
+
+  // Search results (M5-T7): select the match once the file is shown and its
+  // content has arrived. Only the selection and scroll position change; the
+  // document, its binding and any unsaved edits are untouched.
+  const onRevealedRef = useRef(onRevealed);
+  useEffect(() => {
+    onRevealedRef.current = onRevealed;
+  });
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor || !reveal || !session || reveal.fileId !== activeId) return undefined;
+    let done = false;
+    const apply = () => {
+      const model = editor.getModel();
+      if (done || !model || model.isDisposed() || model.uri.path !== `/${reveal.fileId}`) return;
+      // Wait for the first sync unless the line is already there.
+      if (!session.state.synced && model.getLineCount() < reveal.line) return;
+      done = true;
+      const line = Math.min(reveal.line, model.getLineCount());
+      const startColumn = Math.min(reveal.column, model.getLineMaxColumn(line));
+      const endColumn = Math.min(startColumn + (reveal.length || 0), model.getLineMaxColumn(line));
+      const range = new monaco.Range(line, startColumn, line, endColumn);
+      editor.setSelection(range);
+      editor.revealRangeInCenter(range);
+      editor.focus();
+      onRevealedRef.current?.(reveal.nonce);
+    };
+    apply();
+    if (done) return undefined;
+    // Content arrives inside a remote Yjs transaction, and anchorLocalCursor puts
+    // the caret back where it was when that transaction ends: select afterwards.
+    let timer = null;
+    const later = () => {
+      if (!timer) timer = setTimeout(() => {
+        timer = null;
+        apply();
+      }, 0);
+    };
+    const unsubscribe = session.subscribe(later);
+    const sub = editor.onDidChangeModelContent(later);
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+      sub.dispose();
+    };
+  }, [reveal, activeId, session]);
 
   return <div ref={containerRef} className="absolute inset-0" data-testid="monaco-container" />;
 }

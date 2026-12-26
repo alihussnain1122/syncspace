@@ -18,7 +18,7 @@ import {
 } from '../../src/shared/protocol.js';
 import { DEFAULT_MAX_FILE_STATE_BYTES, DEFAULT_MAX_FILE_TEXT_CHARS, SIZE_WARNING_RATIO } from '../../src/shared/limits.js';
 import { TEXT_FIELD } from '../services/workspaces.js';
-import { loadUpdates, RoomPersistence } from './persistence.js';
+import { loadLog, RoomPersistence } from './persistence.js';
 import { sanitizeAwarenessUpdate } from './awareness-sanitize.js';
 
 const WS_OPEN = 1;
@@ -31,7 +31,7 @@ export const MAX_CONNECTIONS_PER_ROOM = 50;
  *                    never modified or persisted.
  */
 export class Room {
-  constructor({ key, kind, id, workspaceId, db, logger, metrics, limits = {} }) {
+  constructor({ key, kind, id, workspaceId, db, logger, metrics, limits = {}, indexer = null }) {
     this.key = key;
     this.kind = kind;
     this.id = id; // ObjectId of file or workspace
@@ -39,6 +39,8 @@ export class Room {
     this.db = db;
     this.logger = logger;
     this.metrics = metrics;
+    // Search indexer (M5-T4): told after each flush; persistence never waits for it.
+    this.indexer = indexer;
     this.doc = new Y.Doc({ gc: true });
     this.awareness = new awarenessProtocol.Awareness(this.doc);
     this.awareness.setLocalState(null); // the server has no presence of its own
@@ -69,7 +71,7 @@ export class Room {
     if (this.kind === 'file') {
       // Restore durable state BEFORE any connection is attached, so no client
       // can edit (or receive) a document that is missing persisted content.
-      const updates = await loadUpdates(this.db, this.id);
+      const { updates, cursor } = await loadLog(this.db, this.id);
       Y.transact(this.doc, () => {
         for (const u of updates) Y.applyUpdate(this.doc, u, 'persistence');
       });
@@ -89,14 +91,17 @@ export class Room {
         doc: this.doc,
         logger: this.logger,
         metrics: this.metrics,
-        onPersisted: (snapshot) => this.broadcast(encodePersisted(snapshot)),
+        onPersisted: (snapshot) => {
+          this.broadcast(encodePersisted(snapshot));
+          this.indexer?.persisted(this);
+        },
         onStatus: (status) => this.broadcast(encodePersistStatus(status)),
         onCompacted: (stateBytes) => {
           this.stateBytesEstimate = stateBytes;
           this.refreshSizeStatus();
         },
       });
-      this.persistence.markLoaded(updates.length);
+      this.persistence.markLoaded(updates.length, cursor);
       this.doc.on('update', (update, origin) => {
         this.persistence.enqueue(update);
         const msg = encodeUpdate(update);
@@ -365,6 +370,8 @@ export class Room {
     if (this.destroyed) return;
     this.destroyed = true;
     if (this.emptyTimer) clearTimeout(this.emptyTimer);
+    // No index write for this room after destroy (deletion drains rely on this).
+    await this.indexer?.release(this);
     if (this.persistence) {
       if (!discard && this.persistence.hasPending) {
         this.logger.error?.('collab.unsaved_on_destroy', 'Room destroyed with unsaved updates', { room: this.key });

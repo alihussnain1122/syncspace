@@ -108,6 +108,7 @@ then reports "database unavailable" and reconnects once MongoDB is back.
 
 - **Ctrl/⌘ + P** — *Go to file*: type any part of a file's name or path (letters in order, e.g. `utl` finds `src/lib/util.js`), ↑/↓ to choose, Enter to open. Open files are listed first.
 - **Ctrl/⌘ + Shift + P** — *Command palette*: every IDE command (new file or folder, rename, move or delete the open file, close it, sidebar, members, trash, shortcuts, all workspaces). Commands a viewer can't use are not listed. Firefox reserves Ctrl+Shift+P for a private window; there, use the *Keyboard shortcuts* list or the buttons.
+- **Ctrl/⌘ + Shift + F** — *Search in files*: the sidebar switches to **Search** (the **Explorer / Search** buttons at its top switch back). Type to search the saved text of every file in the workspace (literal, not case-sensitive); results list each file with its matching lines. ↓ moves into the results, ↑/↓ between them, Enter opens the file with the match selected; Esc returns to the box. Results are a snapshot: press Enter in the box to search again. Text appears in search within about 2 seconds of *Saved*. Viewers can search and open files read-only.
 - **Move** a file or folder with the **Move…** button on its row in the Explorer (or *Move the open file…* in the palette), then pick the destination folder. A folder moves with everything in it, open files stay open and keep syncing, and other members see the new place immediately. Moving into the folder's own subfolders, into a folder being deleted, or onto a name already used there is refused.
 
 ### Status indicator
@@ -237,6 +238,30 @@ node scripts/purge-orphaned-history.js --run <runId> --confirm <runId> [--dry-ru
 
 It deletes only rows marked by that run whose file is still missing (rechecked at deletion time), requires a backup newer than 24 hours, and writes its own report.
 
+### Search index
+
+Search reads a derived collection, `search_index` (one entry per file with history: its saved text, a SHA-256 of it, and the id of the newest history row it reflects). The server keeps it current as files are saved; history (`doc_updates`) stays the source of truth and is never written by search tools. Migration M-007 creates the index and builds the entries at first startup. `SEARCH_INDEX=off` turns indexing off; the search API then answers `{ status: 'unavailable' }`.
+
+Rebuild (safe while the server runs; nothing is dropped, and an entry is never replaced by an older one):
+
+```bash
+npm run search:rebuild                                   # whole database
+node scripts/rebuild-search-index.js --workspace <id>    # one workspace
+node scripts/rebuild-search-index.js --force             # recompute entries that look current too
+```
+
+Progress lines (`search.rebuild_progress`) and the final `search.rebuild_done` line carry counts only (`files`, `written`, `current`, `skipped`, `noHistory`, `gone`, `orphansRemoved`, `errors`). If a rebuild is interrupted, run it again: entries already current are skipped. Exit code 1 means some files failed (their ids are in `search.rebuild_file_failed` lines); re-run to retry.
+
+Check (read-only unless `--repair`):
+
+```bash
+npm run search:check                                         # JSON report to stdout
+node scripts/check-search-index.js --deep --out report.json  # also rebuild each file's text from history and compare
+node scripts/check-search-index.js --repair                  # rewrite only the bad entries of the derived index
+```
+
+The report lists `missing`, `stale`, `ahead`, `corrupt`, `workspace_mismatch`, `content_mismatch` (`--deep`) and `orphan` entries by file id, with counts; it never contains file text. Exit code 0: no issues (or all repaired); 2: issues remain; 1: the check failed. To verify a rebuild, run `npm run search:check -- --deep` and expect `"issueCount": 0`. The server also runs a repairing check every 30 minutes (it leaves files open in a live room to the live indexer). Metrics: `search_index_writes_total`, `search_queries_total`, `search_verifier_runs_total`.
+
 ### Continuous integration
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push to `main` and every pull request: lint, all Vitest suites, the production build, and the Playwright E2E against the production build (Chromium on Ubuntu). The dev-server E2E runs nightly and on demand (*Run workflow* in the Actions tab). No secrets are needed.
@@ -260,6 +285,7 @@ node scripts/ci/check-vitest-report.js vitest-report.json
 | Configuration | `tests/unit/config.test.js` | Registration default per environment, explicit override, invalid values rejected |
 | Registration policy | `tests/integration/api.test.js` | Server enforces disabled registration (403) while sign-in keeps working |
 | E2E | `tests/e2e/collab.spec.js` | Two real browsers: invite, edit both ways, concurrent typing, remote cursor label, presence, reload, non-member rejection |
+| Search | `tests/integration/search.test.js`, `tests/unit/search-query.test.js`, `tests/e2e/search.spec.js` | Live indexing, conditional writes, rename/move/trash/restore/purge, drain and purge races, API authorization, isolation, validation, limits, rebuild (byte-identical history, interruption), checker and verifier, search panel |
 | Responsive E2E | `tests/e2e/responsive.spec.js` | 1440/1024/768/390 px: no overflow, usable editor width, controls on screen, dialogs fit, mobile Explorer drawer keyboard behavior |
 
 ## Project layout
@@ -271,6 +297,7 @@ server/
   http/app.js             REST API
   services/               auth, workspaces/files (authorization lives here)
   collab/                 WebSocket server, rooms, persistence, awareness sanitizing
+  search/                 search index: live indexer, rebuild and checker, query (M5)
 src/
   app/                    Next.js routes (/, /login, /register, /w/[workspaceId])
   components/             IDE UI (TopBar, FileExplorer, EditorTabs, MonacoHost, ...)
@@ -297,5 +324,6 @@ changes.
 - Deleting a file or folder moves it to the trash (Phase 2). Before the rooms close, new connections are fenced, further edits are dropped, and edits already accepted are flushed, so nothing acknowledged is lost. Concurrent deletes, renames, moves and creates inside a folder being deleted are resolved by conditional updates: the loser gets `409`. Moves in one workspace run one at a time, so two moves can never combine into a folder cycle.
 - **Trash:** members restore items from **Trash** in the top bar (a clashing name becomes `name (restored)`). Only the owner can delete items forever. Trash older than 30 days is purged automatically by a sweeper that also finishes any deletion or purge interrupted by a crash.
 - Each user's name and color in presence come from the server, so they can't be spoofed.
+- **Search** returns only active files of a workspace the caller belongs to: every hit is joined to that workspace's active files when the query runs, whatever the index holds. Results carry file ids, paths, positions and a short line preview; search text is never logged (query strings are not in access logs), and searches are rate-limited per account.
 - Self-registration is off by default in production (`ALLOW_REGISTRATION`), enforced by the API.
 - Login and registration are rate limited, and request bodies are size limited. Error responses never include stack traces or database details.

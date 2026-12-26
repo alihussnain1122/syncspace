@@ -25,7 +25,7 @@ const HEARTBEAT_MS = 30_000;
  *   /collab/file/<fileId>            shared Y.Doc for one file
  *   /collab/workspace/<workspaceId>  workspace presence + tree notifications
  */
-export function createCollabServer({ db, auth, config, logger = defaultLogger, metrics }) {
+export function createCollabServer({ db, auth, config, logger = defaultLogger, metrics, indexer = null }) {
   const testHooks = {};
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   const rooms = new Map();
@@ -49,7 +49,7 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
     if (!room) {
       // Inserted synchronously, so concurrent joins share one load (no
       // double-initialisation race).
-      room = new Room({ key, ...init, db, logger, metrics, limits });
+      room = new Room({ key, ...init, db, logger, metrics, limits, indexer });
       rooms.set(key, room);
       room.load().catch(() => {
         if (rooms.get(key) === room) rooms.delete(key);
@@ -70,6 +70,9 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
       }
     }
     if (rooms.get(room.key) === room) rooms.delete(room.key);
+    // Everything is saved: bring the search entry up to date before the room goes
+    // (a failure is logged; the verifier catches the entry up later).
+    if (room.kind === 'file') await indexer?.indexNow(room).catch(() => {});
     await room.destroy();
   }
 
@@ -264,6 +267,10 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
         targets.map(async (room) => {
           await room.load().catch(() => {});
           await room.stopWritesAndFlush();
+          // Final search index write with everything flushed (awaited, so it lands
+          // before the file is trashed and can be purged). A failure is logged; the
+          // verifier catches the entry up.
+          if (room.kind === 'file') await indexer?.indexNow(room).catch(() => {});
           if (rooms.get(room.key) === room) rooms.delete(room.key);
           room.closeConnections(() => true, CLOSE_WORKSPACE_DELETED, 'Workspace deleted');
           await room.destroy();
@@ -285,6 +292,10 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
           if (!room) return;
           await room.load().catch(() => {});
           await room.stopWritesAndFlush();
+          // Final search index write with everything flushed (awaited, so it lands
+          // before the file is trashed and can be purged). A failure is logged; the
+          // verifier catches the entry up.
+          if (room.kind === 'file') await indexer?.indexNow(room).catch(() => {});
           if (rooms.get(room.key) === room) rooms.delete(room.key);
           room.closeConnections(() => true, CLOSE_FILE_DELETED, 'File deleted');
           await room.destroy();
@@ -319,6 +330,7 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
       await Promise.all(
         [...rooms.values()].map(async (room) => {
           if (room.persistence?.hasPending) await room.persistence.flush().catch(() => {});
+          if (room.kind === 'file' && !room.persistence?.hasPending) await indexer?.indexNow(room).catch(() => {});
           await room.destroy();
         }),
       );

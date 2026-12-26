@@ -22,8 +22,13 @@ function fakeDb({ failCompaction = false } = {}) {
     },
     async insertMany(docs) {
       calls.insertMany += 1;
-      for (const d of docs) rows.push({ _id: nextId++, ...d });
-      return { insertedCount: docs.length };
+      // Same shape as the driver's InsertManyResult: ids keyed by position.
+      const insertedIds = {};
+      docs.forEach((d, i) => {
+        insertedIds[i] = nextId;
+        rows.push({ _id: nextId++, ...d });
+      });
+      return { insertedCount: docs.length, insertedIds };
     },
     async deleteMany(filter) {
       calls.deleteMany += 1;
@@ -158,6 +163,24 @@ describe('BSON write guard (M2-T4)', () => {
     for (const r of t.fake.rows) Y.applyUpdate(restored, new Uint8Array(r.update));
     expect(restored.getText('content').toString()).toBe(t.text.toString());
     expect(t.p.status).toBe('ok');
+    // The search cursor (M5-T4) is the newest row of the batch.
+    expect(t.p.lastCursor).toBe(t.fake.rows.at(-1)._id);
+  });
+
+  it('tracks the newest history row as the search cursor across flushes and compaction (M5-T4)', async () => {
+    const t = setup();
+    expect(t.p.lastCursor).toBeNull();
+    t.text.insert(0, 'a');
+    await t.p.flush();
+    expect(t.p.lastCursor).toBe(t.fake.rows.at(-1)._id);
+    await t.p.compact();
+    const compactedRow = t.fake.rows.find((r) => r.compacted);
+    expect(t.p.lastCursor).toBe(compactedRow._id);
+    expect(t.fake.rows.at(-1)).toBe(compactedRow);
+    t.text.insert(1, 'b');
+    await t.p.flush();
+    expect(t.p.lastCursor).toBe(t.fake.rows.at(-1)._id);
+    expect(t.p.lastCursor).toBeGreaterThan(compactedRow._id);
   });
 
   it('keeps a single update above the guard in memory, reports an error once, and never retries it', async () => {

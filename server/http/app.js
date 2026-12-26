@@ -6,6 +6,7 @@ import { defaultLogger } from '../lib/logger.js';
 import { createRateLimiter, parseCookies, serializeCookie } from '../lib/http-utils.js';
 import { publicUser } from '../services/auth.js';
 import { API_POLICY, CSP_HEADER, createCspReportRouter, createCspReportStore } from './csp.js';
+import { normalizeQuery, searchWorkspace } from '../search/query.js';
 
 /**
  * REST API mounted at /api. All handlers derive the acting user from the
@@ -25,6 +26,8 @@ export function createApiApp({ db, config, auth, workspaces, verification, invit
   const inviteManageLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.inviteManageRateLimit ?? 60 });
   const invitePreviewLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.invitePreviewRateLimit ?? 60 });
   const inviteAcceptLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.inviteAcceptRateLimit ?? 30 });
+  // Workspace search (M5-T6): per account, so one user cannot load the database.
+  const searchLimiter = createRateLimiter({ windowMs: 60 * 1000, max: config.searchRateLimit ?? 60 });
 
   app.use((req, res, next) => {
     res.set({
@@ -212,6 +215,38 @@ export function createApiApp({ db, config, auth, workspaces, verification, invit
   // --- files --------------------------------------------------------------
   app.get('/api/workspaces/:workspaceId/files', requireAuth, wrap(async (req, res) => {
     res.json({ nodes: await workspaces.listNodes(req.user._id, req.params.workspaceId) });
+  }));
+
+  // --- search (M5-T6) ----------------------------------------------------
+  // Order: rate limit, membership (404 for outsiders, whatever the query), then
+  // the query itself. Only ids, paths, positions and short line previews return.
+  app.get('/api/workspaces/:workspaceId/search', requireAuth, wrap(async (req, res) => {
+    const limit = searchLimiter.hit(req.user._id.toHexString());
+    if (!limit.allowed) {
+      metrics?.searchQueries.inc({ result: 'limited' });
+      res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
+      throw new HttpError(429, 'rate_limited', 'Too many searches. Please wait a moment and try again.');
+    }
+    const workspace = await workspaces.requireReadAccess(req.user._id, req.params.workspaceId);
+    let q;
+    try {
+      q = normalizeQuery(req.query.q);
+    } catch (err) {
+      metrics?.searchQueries.inc({ result: 'invalid' });
+      throw err;
+    }
+    if (config.searchIndex === false) {
+      metrics?.searchQueries.inc({ result: 'unavailable' });
+      return res.json({ status: 'unavailable', query: q, results: [], truncated: false });
+    }
+    try {
+      const result = await searchWorkspace(db, workspace._id, q);
+      metrics?.searchQueries.inc({ result: 'ok' });
+      res.json(result);
+    } catch (err) {
+      if (err?.code === 'search_timeout') metrics?.searchQueries.inc({ result: 'timeout' });
+      throw err;
+    }
   }));
 
   app.post('/api/workspaces/:workspaceId/files', requireAuth, wrap(async (req, res) => {

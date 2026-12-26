@@ -12,9 +12,15 @@ vi.mock('next/navigation', () => ({
 // Monaco cannot run in jsdom: replace the dynamic editor host with a probe.
 vi.mock('next/dynamic', () => ({
   default: () =>
-    function EditorProbe({ activeFile, session, readOnly }) {
+    function EditorProbe({ activeFile, session, readOnly, reveal }) {
       return (
-        <div data-testid="editor" data-file={activeFile?.id || ''} data-has-session={String(!!session)} data-readonly={String(readOnly)} />
+        <div
+          data-testid="editor"
+          data-file={activeFile?.id || ''}
+          data-has-session={String(!!session)}
+          data-readonly={String(readOnly)}
+          data-reveal={reveal ? `${reveal.fileId}:${reveal.line}:${reveal.column}:${reveal.length}` : ''}
+        />
       );
     },
 }));
@@ -171,6 +177,7 @@ describe('IDE shell', () => {
     await waitFor(() => expect(created.files).toHaveLength(1));
     const s = created.files[0];
     await waitFor(() => expect(s.roles).toContain('viewer'));
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.hasSession).toBe('true'));
     act(() => s.update({ connected: true, everConnected: true, synced: true, everSynced: true }));
     expect(screen.getByTestId('editor').dataset.readonly).toBe('true');
     expect(screen.getByTestId('role-badge').textContent).toBe('View only');
@@ -185,6 +192,7 @@ describe('IDE shell', () => {
     await waitFor(() => expect(created.files).toHaveLength(1));
     const s = created.files[0];
     await waitFor(() => expect(s.roles).toContain('editor'));
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.hasSession).toBe('true'));
     act(() => s.update({ connected: true, everConnected: true, synced: true, everSynced: true }));
     expect(screen.getByTestId('editor').dataset.readonly).toBe('false');
     expect(screen.getByTestId('role-badge').textContent).toBe('Editor');
@@ -226,6 +234,8 @@ describe('IDE shell', () => {
     mockApi();
     render(<IdeApp workspaceId="w1" />);
     await waitFor(() => expect(created.files).toHaveLength(1));
+    // Act on the session only once it is the rendered active session (as above).
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.hasSession).toBe('true'));
     const s = created.files[0];
     act(() => s.update({ connected: true, everConnected: true, synced: true, everSynced: true }));
     const unload = () => {
@@ -319,7 +329,7 @@ describe('navigation (M5-T1, T2, T3)', () => {
     { id: 'docs', parentId: null, name: 'docs', type: 'folder' },
   ];
   let calls;
-  function mockNav({ role = 'owner', patch } = {}) {
+  function mockNav({ role = 'owner', patch, search } = {}) {
     calls = [];
     global.fetch = vi.fn(async (url, init = {}) => {
       const path = String(url);
@@ -331,6 +341,7 @@ describe('navigation (M5-T1, T2, T3)', () => {
       if (path === '/api/workspaces/w1') return reply(200, { workspace: { id: 'w1', name: 'Demo Project', role } });
       if (path === '/api/workspaces/w1/files') return reply(200, { nodes: navNodes });
       if (method === 'PATCH' && patch) return patch(path, body, reply);
+      if (search && path.startsWith('/api/workspaces/w1/search?')) return search(new URL(path, 'http://x').searchParams.get('q'), reply);
       if (path === '/api/workspaces/w1/members') return reply(200, { members: [] });
       if (path === '/api/workspaces/w1/invitations') return reply(200, { invitations: [], mail: { available: true } });
       if (path === '/api/workspaces/w1/trash') return reply(200, { items: [] });
@@ -379,6 +390,7 @@ describe('navigation (M5-T1, T2, T3)', () => {
     const { IDE_COMMANDS } = await import('../../src/lib/ide/commands.js');
     const effects = {
       quickOpen: () => expect(combo('Go to file')).toBeTruthy(),
+      searchFiles: () => expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search in files' })),
       newFile: () => expect(screen.getByRole('textbox', { name: 'File name' })).toBeTruthy(),
       newFolder: () => expect(screen.getByRole('textbox', { name: 'Folder name' })).toBeTruthy(),
       renameFile: () => expect(screen.getByRole('textbox', { name: 'File name' }).value).toBe('README.md'),
@@ -454,5 +466,139 @@ describe('navigation (M5-T1, T2, T3)', () => {
     await ready();
     fireEvent.click(screen.getByRole('button', { name: 'Move src…' }));
     expect(options()).toEqual(['Workspace rootcurrent folder', 'docs']);
+  });
+
+  // --- M5-T7: search panel ---------------------------------------------------
+  const hit = (fileId, path, line, preview, column = 1, length = 4) => ({ fileId, path, matches: [{ line, column, length, preview, previewOffset: column - 1, previewLength: length }] });
+  const searchbox = () => screen.getByRole('searchbox', { name: 'Search in files' });
+  const searchCalls = () => calls.filter((c) => c.path.startsWith('/api/workspaces/w1/search'));
+
+  it('Ctrl+Shift+F opens Search with the box focused; the Explorer keeps its state behind the view switch', async () => {
+    mockNav({ search: (q, reply) => reply(200, { status: 'ok', query: q, results: [], truncated: false }) });
+    await ready();
+    expect(screen.getByRole('treeitem', { name: /README\.md/ })).toBeTruthy();
+    const e = press('F', { ctrlKey: true, shiftKey: true });
+    expect(e.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(searchbox());
+    expect(screen.getByRole('button', { name: 'Search', pressed: true })).toBeTruthy();
+    expect(screen.queryByRole('treeitem', { name: /README\.md/ })).toBeNull(); // Explorer hidden
+    expect(screen.getByText('Searches saved text in this workspace’s files.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Explorer', pressed: false }));
+    expect(screen.queryByRole('searchbox', { name: 'Search in files' })).toBeNull();
+    expect(screen.getByRole('treeitem', { name: /README\.md/ })).toBeTruthy();
+    // Hidden sidebar: the shortcut shows it again on the Search view.
+    press('b', { ctrlKey: true });
+    expect(screen.queryByTestId('sidebar')).toBeNull();
+    press('f', { metaKey: true, shiftKey: true });
+    expect(screen.getByTestId('sidebar')).toBeTruthy();
+    expect(document.activeElement).toBe(searchbox());
+  });
+
+  it('debounces typing into one request, shows results with paths from the tree, and opens a match at its line', async () => {
+    let release;
+    mockNav({
+      search: (q, reply) =>
+        new Promise((r) => {
+          release = () => r(reply(200, { status: 'ok', query: q, results: [hit('util', 'stale/path/util.js', 12, 'export function need()', 17, 4), hit('app', 'src/app.js', 3, 'need it')], truncated: false }));
+        }),
+    });
+    await ready();
+    press('f', { ctrlKey: true, shiftKey: true });
+    for (const v of ['n', 'ne', 'nee', 'need']) fireEvent.change(searchbox(), { target: { value: v } });
+    await waitFor(() => expect(screen.getAllByText('Searching…').length).toBeGreaterThan(0));
+    expect(searchCalls()).toHaveLength(1);
+    expect(searchCalls()[0].path).toBe('/api/workspaces/w1/search?q=need');
+    await act(async () => release());
+    await waitFor(() => expect(screen.getByText('2 results in 2 files')).toBeTruthy());
+    // Paths come from the current tree, not from the response.
+    expect(screen.getAllByTestId('search-file').map((b) => b.getAttribute('title'))).toEqual(['src/lib/util.js', 'src/app.js']);
+    expect(screen.getAllByTestId('search-match')[0].getAttribute('aria-label')).toBe('src/lib/util.js, line 12: export function need()');
+    expect(screen.getAllByTestId('search-match')[0].querySelector('mark').textContent).toBe('need');
+    // Keyboard: ↓ from the box into the list, ↓ again to the first match, Enter opens it.
+    fireEvent.keyDown(searchbox(), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getAllByTestId('search-file')[0]);
+    fireEvent.keyDown(document.activeElement, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getAllByTestId('search-match')[0]);
+    fireEvent.keyDown(document.activeElement, { key: 'End' });
+    expect(document.activeElement).toBe(screen.getAllByTestId('search-match')[1]);
+    fireEvent.keyDown(document.activeElement, { key: 'Home' });
+    fireEvent.keyDown(document.activeElement, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(searchbox());
+    fireEvent.keyDown(searchbox(), { key: 'ArrowDown' });
+    fireEvent.keyDown(document.activeElement, { key: 'ArrowDown' });
+    await act(async () => fireEvent.click(document.activeElement));
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.file).toBe('util'));
+    expect(screen.getByTestId('editor').dataset.reveal).toBe('util:12:17:4');
+    expect(screen.getByRole('tab', { name: /util\.js/, selected: true })).toBeTruthy();
+    // Escape in the box clears it and returns to the hint.
+    fireEvent.keyDown(searchbox(), { key: 'Escape' });
+    expect(searchbox().value).toBe('');
+  });
+
+  it('opening a result for an open file reuses its session (unsaved edits and sync untouched)', async () => {
+    mockNav({ search: (q, reply) => reply(200, { status: 'ok', query: q, results: [hit('readme', 'README.md', 2, 'some text')], truncated: false }) });
+    await ready();
+    const before = created.files.slice();
+    const readmeSession = before.find((f) => f.opts.fileId === 'readme');
+    press('f', { ctrlKey: true, shiftKey: true });
+    fireEvent.change(searchbox(), { target: { value: 'some' } });
+    await waitFor(() => expect(screen.getAllByTestId('search-match')).toHaveLength(1));
+    await act(async () => fireEvent.click(screen.getAllByTestId('search-match')[0]));
+    expect(screen.getByTestId('editor').dataset.reveal).toBe('readme:2:1:4');
+    expect(created.files).toEqual(before);
+    expect(readmeSession.destroyed).toBeUndefined();
+    expect(screen.getAllByRole('tab')).toHaveLength(1);
+  });
+
+  it('shows empty, unavailable, error (with retry), rate-limit and too-long states', async () => {
+    let mode = 'empty';
+    mockNav({
+      search: (q, reply) => {
+        if (mode === 'empty') return reply(200, { status: 'ok', query: q, results: [], truncated: false });
+        if (mode === 'off') return reply(200, { status: 'unavailable', query: q, results: [], truncated: false });
+        if (mode === 'limited') return reply(429, { error: { code: 'rate_limited', message: 'Too many searches. Please wait a moment and try again.' } });
+        if (mode === 'error') return reply(503, { error: { code: 'search_timeout', message: 'The search took too long.' } });
+        return reply(200, { status: 'ok', query: q, results: [hit('app', 'src/app.js', 1, 'zzz here', 1, 3)], truncated: true });
+      },
+    });
+    await ready();
+    press('f', { ctrlKey: true, shiftKey: true });
+    fireEvent.change(searchbox(), { target: { value: 'zzz' } });
+    await waitFor(() => expect(screen.getByText('No results for “zzz”.')).toBeTruthy());
+    // Enter in the box searches again (results are a snapshot, never polled).
+    const before = searchCalls().length;
+    fireEvent.keyDown(searchbox(), { key: 'Enter' });
+    await waitFor(() => expect(searchCalls()).toHaveLength(before + 1));
+    mode = 'off';
+    fireEvent.change(searchbox(), { target: { value: 'zzz1' } });
+    await waitFor(() => expect(screen.getByText('Search is turned off on this server.')).toBeTruthy());
+    mode = 'error';
+    fireEvent.change(searchbox(), { target: { value: 'zzz2' } });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The search took too long.'));
+    mode = 'limited';
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Too many searches'));
+    mode = 'ok';
+    const n = searchCalls().length;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.getByText('1 result in 1 file (more not shown; refine the search)')).toBeTruthy());
+    expect(searchCalls()).toHaveLength(n + 1);
+    fireEvent.change(searchbox(), { target: { value: 'x'.repeat(201) } });
+    expect(screen.getByText('Searches are limited to 200 characters.')).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(searchCalls()).toHaveLength(n + 1);
+  });
+
+  it('drops results whose file left the tree; viewers can search and open files read-only', async () => {
+    mockNav({ role: 'viewer', search: (q, reply) => reply(200, { status: 'ok', query: q, results: [hit('gone', 'gone.js', 1, 'word here'), hit('app', 'src/app.js', 4, 'word too')], truncated: false }) });
+    await ready();
+    press('f', { ctrlKey: true, shiftKey: true });
+    fireEvent.change(searchbox(), { target: { value: 'word' } });
+    await waitFor(() => expect(screen.getByText('1 result in 1 file')).toBeTruthy());
+    expect(screen.getAllByTestId('search-file').map((b) => b.getAttribute('title'))).toEqual(['src/app.js']);
+    await act(async () => fireEvent.click(screen.getAllByTestId('search-match')[0]));
+    await waitFor(() => expect(screen.getByTestId('editor').dataset.file).toBe('app'));
+    expect(screen.getByTestId('editor').dataset.readonly).toBe('true');
+    expect(screen.getByTestId('editor').dataset.reveal).toBe('app:4:1:4');
   });
 });

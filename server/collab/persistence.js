@@ -36,8 +36,17 @@ export function toUint8(binary) {
 }
 
 export async function loadUpdates(db, fileId) {
-  const rows = await db.docUpdates.find({ fileId }, { projection: { update: 1 } }).sort({ _id: 1 }).toArray();
-  return rows.map((r) => toUint8(r.update));
+  return (await loadLog(db, fileId)).updates;
+}
+
+/**
+ * The stored log of a file: its updates in order, and `cursor`, the `_id` of the
+ * newest row (null without history). The search index records that cursor as the
+ * point its text reflects (architecture §4).
+ */
+export async function loadLog(db, fileId, { session } = {}) {
+  const rows = await db.docUpdates.find({ fileId }, { projection: { update: 1 }, session }).sort({ _id: 1 }).toArray();
+  return { updates: rows.map((r) => toUint8(r.update)), cursor: rows.length ? rows[rows.length - 1]._id : null };
 }
 
 export class RoomPersistence {
@@ -81,12 +90,15 @@ export class RoomPersistence {
     this.disabled = false;
     // Snapshot of the durable state; initialised after the room loads.
     this.persistedSnapshot = Y.encodeSnapshot(Y.snapshot(doc));
+    // `_id` of the newest durable history row (search index cursor, M5-T4).
+    this.lastCursor = null;
   }
 
   /** Call once after the stored state has been applied to the doc. */
-  markLoaded(storedUpdateCount) {
+  markLoaded(storedUpdateCount, cursor = null) {
     this.persistedSnapshot = Y.encodeSnapshot(Y.snapshot(this.doc));
     this.writesSinceCompaction = storedUpdateCount;
+    this.lastCursor = cursor;
   }
 
   get hasPending() {
@@ -156,8 +168,13 @@ export class RoomPersistence {
       try {
         const createdAt = new Date();
         const rows = docs.map((u) => ({ fileId: this.fileId, update: Buffer.from(u), size: u.byteLength, createdAt }));
-        if (rows.length === 1) await this.db.docUpdates.insertOne(rows[0]);
-        else await this.db.docUpdates.insertMany(rows, { ordered: true });
+        // The newest inserted id becomes the search cursor. If a driver ever returned
+        // none, the cursor is unknown (null) and live indexing waits for the next write.
+        if (rows.length === 1) this.writtenCursor = (await this.db.docUpdates.insertOne(rows[0]))?.insertedId ?? null;
+        else {
+          const res = await this.db.docUpdates.insertMany(rows, { ordered: true });
+          this.writtenCursor = res?.insertedIds?.[rows.length - 1] ?? null;
+        }
       } catch (err) {
         // Put the batch back in front so ordering of retries is preserved.
         this.pending = batch.concat(this.pending);
@@ -172,6 +189,7 @@ export class RoomPersistence {
       this.metrics?.persistFlushSeconds.observe({}, Number(process.hrtime.bigint() - started) / 1e9);
       this.failures = 0;
       this.persistedSnapshot = snapshot;
+      this.lastCursor = this.writtenCursor;
       this.writesSinceCompaction += docs.length;
       this.setStatus('ok');
       this.onPersisted(snapshot);
@@ -219,6 +237,8 @@ export class RoomPersistence {
         createdAt: new Date(),
       });
       await this.db.docUpdates.deleteMany({ fileId: this.fileId, _id: { $lt: insertedId } });
+      // The compacted row holds everything persisted so far and is the newest row.
+      this.lastCursor = insertedId;
       this.writesSinceCompaction = 1;
       this.compactionFailures = 0;
       this.nextCompactionAt = 0;

@@ -8,6 +8,7 @@
 
 export const IDE_COMMANDS = [
   { id: 'quickOpen', title: 'Go to file…', keys: 'Ctrl/⌘ + P' },
+  { id: 'searchFiles', title: 'Search in files', keys: 'Ctrl/⌘ + Shift + F' },
   { id: 'newFile', title: 'New file', needs: ['edit'] },
   { id: 'newFolder', title: 'New folder', needs: ['edit'] },
   { id: 'renameFile', title: 'Rename the open file', needs: ['edit', 'file'] },

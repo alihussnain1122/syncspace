@@ -98,6 +98,11 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
   if (mailTransport === 'smtp' && !mailFrom) errors.push('MAIL_FROM is required for MAIL_TRANSPORT=smtp (e.g. "SyncSpace <no-reply@example.com>").');
   if (mailFrom && (mailFrom.length > 200 || /[\r\n]/.test(mailFrom) || !/@/.test(mailFrom))) errors.push('MAIL_FROM must be one email address, optionally with a display name.');
 
+  // Workspace search (M5, architecture §4). `off` stops index writes and the API
+  // answers { status: 'unavailable' }; nothing else changes.
+  const searchIndexSetting = env.SEARCH_INDEX || 'on';
+  if (!['on', 'off'].includes(searchIndexSetting)) errors.push('SEARCH_INDEX must be on or off.');
+
   if (errors.length) {
     const err = new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
     err.code = 'CONFIG_INVALID';
@@ -126,5 +131,7 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
     smtpUrl,
     mailFrom,
     devOutboxDir: env.DEV_OUTBOX_DIR || '.dev-outbox',
+    searchIndex: searchIndexSetting === 'on',
+    searchVerifyIntervalMs: 30 * 60 * 1000,
   };
 }

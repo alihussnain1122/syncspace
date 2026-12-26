@@ -7,6 +7,7 @@ import { createLifecycle, inactiveConflict } from './lifecycle.js';
 import { WORKSPACE_RETENTION_MS } from './workspace-lifecycle.js';
 import { MEMBER_ROLES, requirePermission } from './permissions.js';
 import { withTransaction } from '../lib/transactions.js';
+import { textHash } from '../search/indexer.js';
 
 export const TEXT_FIELD = 'content';
 const MAX_NODES_PER_WORKSPACE = 2000;
@@ -121,7 +122,7 @@ export function serializeNode(node) {
   };
 }
 
-export function createWorkspaceService({ db, realtime, logger, metrics, reportDir }) {
+export function createWorkspaceService({ db, realtime, logger, metrics, reportDir, indexSearch = true }) {
   const lifecycle = createLifecycle({ db, realtime, logger, metrics, reportDir });
   // Test-only fault injection points (M2-T13); empty in production.
   const testHooks = {};
@@ -206,7 +207,15 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
           { session },
         );
         await testHooks.beforeSeed?.();
-        await db.docUpdates.insertOne({ fileId: readme.insertedId, update: Buffer.from(seed), size: seed.byteLength, createdAt: now }, { session });
+        const { insertedId: cursor } = await db.docUpdates.insertOne({ fileId: readme.insertedId, update: Buffer.from(seed), size: seed.byteLength, createdAt: now }, { session });
+        // Search entry for the seeded README (M5-T4), committed with its history so
+        // a new workspace is searchable at once and never has a missing entry.
+        if (indexSearch) {
+          await db.searchIndex.insertOne(
+            { _id: readme.insertedId, workspaceId: wsId, text: WELCOME, chars: WELCOME.length, textHash: textHash(WELCOME), logCursor: cursor, indexedAt: now },
+            { session },
+          );
+        }
         return wsId;
       });
       const ws = await db.workspaces.findOne({ _id: insertedId });
@@ -419,6 +428,13 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       if (!res.deletedCount) throw notFound('Member not found.');
       // Disconnect the removed user from any open collaboration rooms.
       await realtime.memberRemoved(workspace._id.toHexString(), memberId.toHexString());
+    },
+
+    /** Workspace search (M5-T6): the same read check as the file tree. */
+    async requireReadAccess(userId, workspaceId) {
+      const { workspace, membership } = await requireMembership(userId, workspaceId);
+      requirePermission(membership, 'files.read');
+      return workspace;
     },
 
     async listNodes(userId, workspaceId) {

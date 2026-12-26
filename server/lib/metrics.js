@@ -153,6 +153,10 @@ export function createAppMetrics({ rooms = () => [] } = {}) {
     invitations: registry.counter('invitations_total', 'Invitation events by outcome (M4).', {
       result: ['created', 'revoked', 'accepted', 'mismatch', 'unverified', 'already_member', 'invalid'],
     }),
+    // Search (M5): index writes (skipped = a newer entry was already there), queries, verifier passes.
+    searchIndexWrites: registry.counter('search_index_writes_total', 'Search index entry writes by outcome (M5).', { result: ['written', 'skipped', 'error'] }),
+    searchQueries: registry.counter('search_queries_total', 'Search requests by outcome (M5).', { result: ['ok', 'invalid', 'limited', 'timeout', 'unavailable'] }),
+    searchVerifier: registry.counter('search_verifier_runs_total', 'Background search index verifier passes by outcome (M5).', { result: ['ok', 'error'] }),
     cspReports: registry.counter('csp_reports_total', 'CSP report-only violations received, by directive.', { directive: DIRECTIVES }),
   };
 }

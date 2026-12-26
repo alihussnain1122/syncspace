@@ -313,6 +313,17 @@ A TTL index on `files.trashedAt` would delete file records and leave their `doc_
 
 **Acceptance criteria:** M4-T14 (the rule on all paths, badge, refusal text, single insertion point), M4-T15 (transition: memberships unchanged, report, banner), M4-T16 (test setup only), M4-T10 and M4-T12 (audit records), and the §9.5 fixture.
 
+## D2-27. Search implementation details — engineering defaults (M5 Batch 2)
+
+Within D2-6 and architecture §4; no new architecture.
+
+- **Cursor, not state vector.** Entries record `logCursor`, the `_id` of the newest `doc_updates` row the text reflects (architecture §4). The roadmap's M5-T8 wording says "persisted state vector"; the cursor gives the same staleness test (compare with the newest row) and allows conditional, never-backwards writes. A `textHash` (SHA-256) detects corrupted entries; `--deep` compares the text with one rebuilt from history.
+- **Delay 1.5 s** instead of "2 s debounce", so text is searchable within 2 s of "Saved" (the T6 acceptance). It is a per-room delay, not a reset-on-every-flush debounce, so steady typing cannot postpone indexing.
+- **Entries kept while trashed.** Deleting and trashed files keep their entries (they are never returned: queries join on active files), so a restore needs no re-index. Purges, per file and per workspace, delete them. Folders have no entries: paths come from `files` at query time, so renames and moves need no index change.
+- **Seeded README** is indexed in the workspace-creation transaction, so a new workspace never has a missing entry.
+- **Results are a snapshot.** The panel never polls; Enter in the search box runs the search again.
+- **Purge race.** A rebuild or verifier write that passes its "not purging" check just before a purge can leave an orphan entry. Queries never return it (active-file join) and the verifier removes it. The live path cannot: deletion drains wait for an in-flight write.
+
 ## Decision → acceptance criteria
 
 Every decision is traceable to at least one testable task in [PHASE_2_ROADMAP.md](PHASE_2_ROADMAP.md):
