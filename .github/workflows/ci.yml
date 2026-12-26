@@ -83,6 +83,14 @@ jobs:
       # suite (transactions, partial unique indexes, invitation and verification
       # state transitions) runs again on 7.0.41; invitations.test.js asserts the
       # server it ran on really is that version.
+      # Downloaded once, before the tests: parallel test workers each starting a
+      # download of a missing binary race on mongodb-memory-server's lock file.
+      - name: Download MongoDB 7.0.41
+        if: success() || failure()
+        env:
+          MONGOMS_VERSION: 7.0.41
+        run: node -e "import('mongodb-memory-server-core').then((m) => m.MongoBinary.getPath()).then((p) => console.log('mongod 7.0.41:', p))"
+
       - name: Integration tests on MongoDB 7.0 (Vitest)
         if: success() || failure()
         env:
