@@ -167,9 +167,12 @@ describe('T4: live index', () => {
     s.ytext.insert(0, 'saved part\n');
     await saved(s);
     await indexed(file);
-    // Hold the next index write, then add text that has not been flushed yet.
+    // Hold the write that carries "second part", then add text that has not been
+    // flushed yet. Only that write is held: a further flush of the already-saved
+    // text (new history row, same text) can schedule an earlier write, which must
+    // pass (seen on CI; reproduced by forcing that flush and its timing).
     const g = gate();
-    server.indexer.testHooks.beforeWrite = g.hook;
+    server.indexer.testHooks.beforeWrite = (room) => (room.text.toString().includes('second part') ? g.hook() : undefined);
     s.ytext.insert(s.ytext.length, 'second part\n');
     await saved(s);
     await g.reached;
@@ -478,7 +481,12 @@ describe('T5: rebuild', () => {
     const files = [await mk('r1.txt'), await mk('r2.txt'), await mk('r3.txt')];
     for (const [i, f] of files.entries()) await writeAndClose(owner, f, `rebuild-word ${i}\nline two ${i}\n`);
     for (const f of files) await indexed(f);
-    const before = await indexSnapshot();
+    // This workspace's live entries are compared exactly; every other entry in the
+    // database (left by earlier tests, possibly mid-update) must come out of the
+    // rebuild consistent with its history (deep check below).
+    const mine = { workspaceId: oid(ws.id) };
+    const before = await indexSnapshot(mine);
+    expect(before).toHaveLength(4); // three files and the seeded README
     const results = (await search(ws, owner, 'rebuild-word')).json;
     const history = await historyDigest();
 
@@ -486,14 +494,19 @@ describe('T5: rebuild', () => {
     await m007SearchIndex.up(server.db, { config: server.config });
     expect(await m007SearchIndex.verify(server.db)).toBe(true);
 
-    expect(await indexSnapshot()).toEqual(before);
+    expect(await indexSnapshot(mine)).toEqual(before);
     expect((await search(ws, owner, 'rebuild-word')).json).toEqual(results);
     expect(await historyDigest()).toEqual(history);
+    // (Entries of files still open in a room from an earlier test are the live indexer's; counted as live.)
+    const check = await checkSearchIndex(server.db, { deep: true, isLive: (id) => server.collab.rooms.has(`file:${id}`) });
+    expect(check.issueCount).toBe(0);
+    expect(check.errors).toBe(0);
     // Idempotent: a second run changes nothing.
+    const all = await indexSnapshot();
     const again = await rebuildSearchIndex(server.db);
     expect(again.written).toBe(0);
     expect(again.errors).toBe(0);
-    expect(await indexSnapshot()).toEqual(before);
+    expect(await indexSnapshot()).toEqual(all);
   });
 
   it('an interrupted rebuild leaves only complete entries; a rerun finishes without duplicates', async () => {
