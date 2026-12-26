@@ -577,17 +577,19 @@ Production E2E starts a second instance of the same build on port 3101 with `ALL
 - `tests/integration/permissions.test.js`: the four owner invitation routes added to the route × role matrix (owner allowed, editor/viewer 403, outsider 404); the server there now has a dev-outbox mail transport so sends can run.
 - `tests/frontend/verification.test.jsx`: the members-dialog hint text changed ("Adds an existing SyncSpace account with a verified email address. For anyone else, invite them by email below."); the assertion checks the new text, so the requirement it covers still holds.
 
-### Verification (local)
+### Verification (commits `a00987a` and `27b4d92`)
 
-| Check | Local (Windows, Chrome 159) |
-| --- | --- |
-| Vitest (with report guard) | 471/471 in 45 files, 0 skipped |
-| Integration suite on MongoDB 7.0.41 (with report guard) | 260/260 in 19 files |
-| Backup suite | 12/12 |
-| Lint | clean |
-| Production build | succeeded (new static route `/invite`) |
-| Production E2E | 17/17 (`invitations.spec.js` new) |
-| Server log scan (tokens, links, addresses) | 0 of 621 lines |
+| Check | Local (Windows, Chrome 159) | GitHub CI ([run 51932825063](https://github.com/alihussnain1122/syncspace/actions/runs/51932825063), Linux, Chromium) |
+| --- | --- | --- |
+| Vitest (with report guard) | 471/471 in 45 files, 0 skipped | 471/471 in 45 files, guard passed |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 260/260 in 19 files | 260/260 in 19 files, guard passed (test reports 7.0.41) |
+| Backup suite | 12/12 | 12/12 |
+| Lint | clean | passed |
+| Production build | succeeded (new static route `/invite`) | succeeded |
+| Production E2E | 17/17 (`invitations.spec.js` new) | 17/17 |
+| Server log scan (tokens, links, addresses) | 0 of 621 lines | 0 of 620 lines |
+
+The first CI run for `a00987a` ([51932536438](https://github.com/alihussnain1122/syncspace/actions/runs/51932536438)) passed the main suite but failed the new 7.0 step: the 7.0.41 binary was not cached on the runner, parallel test workers raced to download it, and `api.test.js` (20 tests) was skipped after a lock-file error, which the report guard rejected. `27b4d92` downloads the binary in its own step first; nothing in the tests or the guard was changed.
 
 **Remaining limitations:**
 - No-mail invitations are tested in integration and component tests, not in a browser E2E (both E2E instances use the SMTP sink).
