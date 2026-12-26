@@ -761,17 +761,17 @@ Retention, deletion fences, history order and backup/restore are unchanged. **No
 
 The route × role matrix and every earlier test pass unchanged.
 
-### Verification (review fix 2)
+### Verification (review fix 2, commit `ec62adf`)
 
-| Check | Local (Windows, Chrome) | GitHub CI |
+| Check | Local (Windows, Chrome) | GitHub CI ([run 51943264341](https://github.com/alihussnain1122/syncspace/actions/runs/51943264341), Linux, Chromium) |
 | --- | --- | --- |
-| Vitest (with report guard) | 537/537 in 49 files, guard passed | recorded after the run |
-| Integration suite on MongoDB 7.0.41 (with report guard) | 316/316 in 22 files, guard passed | recorded after the run |
-| Backup suite | 12/12 | recorded after the run |
-| Lint | clean | recorded after the run |
-| Production build | succeeded | recorded after the run |
-| Production E2E | 19/19 | recorded after the run |
-| Server log scan (tokens, links, addresses) | 0 of 825 lines | recorded after the run |
+| Vitest (with report guard) | 537/537 in 49 files, guard passed | 537/537 in 49 files, guard passed |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 316/316 in 22 files, guard passed | 316/316 in 22 files, guard passed |
+| Backup suite | 12/12 | 12/12, guard passed |
+| Lint | clean | passed |
+| Production build | succeeded | succeeded |
+| Production E2E | 19/19 | 19/19 |
+| Server log scan (tokens, links, addresses) | 0 of 825 lines | 0 of 823 lines |
 
 ## M4 final report
 
@@ -784,7 +784,7 @@ All M4 tasks are done (T1–T16, M-003, M-004, M-008):
 | 3 | Invitations: T5, T6, T13 and the rest of T9 | `a00987a` + `27b4d92` | 51932825063 |
 | 4 | Ownership and lifecycle: T7, T8, M-003 | `d5f0fd8` | 51937764818 |
 | Review | Owner-only changes racing a transfer | `0bfc8e9` | 51940877266 |
-| Review 2 | Owner purge racing a transfer | see review fix 2 above | see review fix 2 above |
+| Review 2 | Owner purge racing a transfer | `ec62adf` | 51943264341 |
 
 **What M4 guarantees, as tested:**
 - Viewers cannot write through the API, the WebSocket or the keyboard.
