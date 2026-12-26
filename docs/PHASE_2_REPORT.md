@@ -440,3 +440,15 @@ Decision: use the Clipboard API when available. Otherwise show the text pre-sele
 - `tests/e2e/undo.spec.js`: the read-only case now waits for the frozen panel.
 
 **Still open:** real Firefox, Safari and touch-device checks (clipboard fallback, undo entry points). CI runs Chromium only.
+
+### Verification (commit `db04073`)
+
+| Check | Local (Windows, Chrome 159) | GitHub CI ([run 51861761851](https://github.com/alihussnain1122/syncspace/actions/runs/51861761851), Linux, Chromium) |
+| --- | --- | --- |
+| Vitest (with report guard) | 355/355 in 36 files, 0 skipped | 355/355 in 36 files, guard passed |
+| Backup suite | 12/12 | 12/12 |
+| Lint | clean | passed |
+| Production build | succeeded | succeeded |
+| Production E2E | 15/15 (including `roles.spec.js`, 2) | 15/15 (including `roles.spec.js`, 2) |
+
+`e2e-dev` runs nightly or on demand and was skipped for this push, as configured.
