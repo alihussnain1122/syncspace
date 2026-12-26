@@ -199,6 +199,29 @@ describe('IDE shell', () => {
     expect(screen.getByTestId('editor').dataset.readonly).toBe('true');
   });
 
+  it('a deleted workspace (4410 on the workspace channel) replaces the IDE with the "Workspace deleted" page (M4-T8)', async () => {
+    mockApi();
+    render(<IdeApp workspaceId="w1" />);
+    await waitFor(() => expect(created.workspaces).toHaveLength(1));
+    const ws = created.workspaces[0];
+    act(() => ws.update({ connected: true, everConnected: true, synced: true, everSynced: true }));
+    expect(screen.queryByText('Workspace deleted')).toBeNull();
+    act(() => ws.update({ connected: false, fatal: { code: 'workspace_deleted', label: 'Workspace deleted', message: 'The owner deleted this workspace.' } }));
+    expect(await screen.findByText('Workspace deleted')).toBeTruthy();
+    expect(screen.getByText(/can restore the workspace within 30 days/)).toBeTruthy();
+    expect(screen.queryByTestId('editor')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Back to workspaces' }).getAttribute('href')).toBe('/');
+  });
+
+  it('lost access (access_denied) still shows the generic "Workspace unavailable" page', async () => {
+    mockApi();
+    render(<IdeApp workspaceId="w1" />);
+    await waitFor(() => expect(created.workspaces).toHaveLength(1));
+    act(() => created.workspaces[0].update({ fatal: { code: 'access_denied', label: 'No access', message: 'No access.' } }));
+    expect(await screen.findByText('Workspace unavailable')).toBeTruthy();
+    expect(screen.queryByText('Workspace deleted')).toBeNull();
+  });
+
   it('a frozen tab asks before closing and warns before leaving the page (M4-T4)', async () => {
     mockApi();
     render(<IdeApp workspaceId="w1" />);

@@ -145,6 +145,10 @@ export function createAppMetrics({ rooms = () => [] } = {}) {
     persistCompaction: registry.counter('persist_compaction_total', 'Document history compactions by outcome.', { result }),
     updatesRejected: registry.counter('updates_rejected_total', 'Document updates refused before being applied, by reason.', { reason: ['too_large', 'viewer', 'deleting'] }),
     lifecycleTransitions: registry.counter('lifecycle_transitions_total', 'File lifecycle transitions, by target state.', { to: ['deleting', 'trashed', 'active', 'purging', 'removed'] }),
+    workspaceTransitions: registry.counter('workspace_transitions_total', 'Workspace lifecycle transitions, by target state (M4-T8).', { to: ['deleting', 'trashed', 'active', 'purging', 'removed'] }),
+    ownershipTransfers: registry.counter('ownership_transfers_total', 'Ownership transfer attempts by outcome (M4-T7).', {
+      result: ['transferred', 'unverified', 'limit', 'conflict', 'invalid'],
+    }),
     persistOversize: registry.counter('persist_oversize_total', 'Document writes refused by the BSON size guard, by operation.', { op: ['flush', 'compaction'] }),
     invitations: registry.counter('invitations_total', 'Invitation events by outcome (M4).', {
       result: ['created', 'revoked', 'accepted', 'mismatch', 'unverified', 'already_member', 'invalid'],

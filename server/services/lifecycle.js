@@ -4,6 +4,7 @@ import { HttpError } from '../lib/errors.js';
 import { defaultLogger } from '../lib/logger.js';
 import { withTransaction } from '../lib/transactions.js';
 import { countMarkedOrphanRows, detectAndMarkOrphans } from './orphans.js';
+import { createWorkspaceLifecycle } from './workspace-lifecycle.js';
 
 // File deletion lifecycle (architecture §2.3, roadmap M2-T9):
 //
@@ -39,6 +40,8 @@ export function inactiveConflict(node) {
 export function createLifecycle({ db, realtime, logger = defaultLogger, metrics, reportDir = 'backups' }) {
   // Deletions running in this process; the sweeper leaves them alone.
   const inProgress = new Set();
+  // Workspace-level lifecycle (M4-T8): same fence/drain/CAS rules; swept below.
+  const workspaces = createWorkspaceLifecycle({ db, realtime, logger, metrics });
 
   /** Marks active nodes in `ids` as deleting for this deletion; returns the ids it marked. */
   async function markDeleting(ids, deletion) {
@@ -251,6 +254,7 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics,
     },
 
     purgeDeletion,
+    workspaces,
 
     /**
      * Lifecycle sweeper (architecture §2.3): finish deletions stuck in `deleting`
@@ -275,6 +279,16 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics,
       await run(await db.files.distinct('deletionId', { state: 'purging' }), purgeDeletion, 'purged');
       const expiredBefore = new Date(now.getTime() - TRASH_RETENTION_MS);
       await run(await db.files.distinct('deletionId', { state: 'trashed', trashedAt: { $lte: expiredBefore } }), purgeDeletion, 'expired');
+      // Workspaces (M4-T8): stuck deletions, interrupted purges, 30-day purge.
+      try {
+        const ws = await workspaces.sweep({ now, startup });
+        summary.workspacesResumed = ws.workspacesResumed;
+        summary.workspacesPurged = ws.workspacesPurged;
+        summary.errors += ws.errors;
+      } catch (err) {
+        summary.errors += 1;
+        logger.warn?.('lifecycle.sweep_failed', 'Workspace sweep failed; it is retried on the next sweep', { step: 'workspaces', err });
+      }
       // Orphaned history (§9.6): keep detecting and MARKING; never delete.
       try {
         const orphans = await detectAndMarkOrphans(db, { migration: 'sweeper', reportDir, logger, now });
@@ -284,7 +298,7 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics,
         summary.errors += 1;
         logger.warn?.('lifecycle.sweep_failed', 'Orphan detection failed; it is retried on the next sweep', { step: 'orphans', err });
       }
-      if (summary.resumed || summary.purged || summary.expired || summary.errors || summary.orphanRowsMarked) logger.info?.('lifecycle.sweep', 'Lifecycle sweep finished', summary);
+      if (summary.resumed || summary.purged || summary.expired || summary.errors || summary.orphanRowsMarked || summary.workspacesResumed || summary.workspacesPurged) logger.info?.('lifecycle.sweep', 'Lifecycle sweep finished', summary);
       return summary;
     },
 

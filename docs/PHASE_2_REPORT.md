@@ -596,3 +596,120 @@ The first CI run for `a00987a` ([51932536438](https://github.com/alihussnain1122
 - Ownership transfer and workspace lifecycle are Batch 4.
 - Real Firefox, Safari and touch-device checks are still open.
 - Local runs needed `TEMP` on drive D: because drive C: was nearly full (167 MB free); about 2.8 GB of it is left-over in-memory MongoDB folders from interrupted test runs.
+
+## M4 Batch 4: ownership transfer and workspace lifecycle (T7, T8, M-003)
+
+### T7: ownership transfer
+
+- **Route:** `POST /api/workspaces/:id/transfer { memberId }`, permission `workspace.transfer` (owner only, in the route × role matrix: editor and viewer 403, outsider 404). The member id comes from the body and is looked up among the workspace's own memberships; the caller's identity comes from the session only. Malformed, empty, `{ "$ne": null }`, unknown and non-member ids get 400/404; transferring to yourself gets 400.
+- **One transaction**, all or nothing:
+  1. A write to the recipient's user record (`ownershipChanges`) serializes everything that changes how many workspaces they own. Workspace creation takes the same lock for the creator, so a transfer and a create cannot both slip under the limit.
+  2. A fresh read of the recipient's verification (409 `email_unverified`, same check as `grantMembership`).
+  3. The ownership limit: the existing 100 owned workspaces. At the limit the transfer gets **409 `ownership_limit`** with a message naming the recipient and the limit, and nothing changes.
+  4. Conditional updates: the workspace (`state: 'active'`, `ownerId` = caller) gets the new `ownerId`; the caller's membership goes owner → editor; the recipient's goes editor/viewer → owner. If any of them does not match (another transfer, a removal, a role change or a delete got there first), the transaction aborts with 409 and nothing changes.
+  5. An `ownership_transferred` audit record (workspace, new owner, previous owner, previous role).
+- After the commit, both users' sockets close with 4405 and their open tabs reload the role (tested on raw sockets and in the E2E). `ownership_transfers_total{result}` counts the outcomes.
+- **Tested** (`tests/integration/ownership-transfer.test.js`, 11):
+  - success, with audit, and the old owner losing management rights and becoming able to leave;
+  - a viewer recipient;
+  - unverified recipient → 409, then success after verification;
+  - limit → 409 with 100 owned workspaces;
+  - limit race: recipient at 99, two concurrent transfers → exactly one 200 and one 409, ending at 100;
+  - 6 concurrent transfers from the same owner to different members → exactly one owner, no other role changed, one audit record;
+  - transfers racing a member removal, a role change and a workspace delete, 3 rounds each → exactly one owner, `ownerId` matching the owner membership every time;
+  - role manipulation through the API: `PATCH` to owner/OWNER/admin, adding with role owner, editors and viewers calling transfer, the owner changing or removing themselves, and outsiders are all refused;
+  - a source test that the transfer inserts and deletes no membership and uses `withTransaction` and `requireVerifiedRecipient`.
+
+### M-003 and T8: workspace lifecycle
+
+- **M-003** sets `state: 'active'` on workspaces without a state. It is idempotent (second run changes nothing), changes no other field or record, and keeps an existing state; verification counts workspaces without a state. New workspaces are created `active`.
+- **Delete** (`DELETE /api/workspaces/:id`, owner only):
+  - A conditional update `active → deleting` that also requires the caller to still be the owner.
+  - The existing fence, extended to whole workspaces: new joins to the workspace room or any of its files are refused. Every room stops accepting writes, flushes what it acknowledged, and closes with **4410** (the client shows "Workspace deleted" and does not reconnect).
+  - Then `deleting → trashed` and a `workspace_deleted` audit record in one transaction.
+  - If draining fails, the request gets 503, the workspace stays `deleting` (unreachable), and the sweeper finishes it.
+- **Access while deleting or deleted:** every REST route, the collab upgrade (404 before the WebSocket handshake), the workspace list, invitation preview, accept and management, and `grantMembership` treat it as missing. Only the owner's `GET /api/workspaces/deleted` and restore see it.
+- **Restore** (`POST /api/workspaces/:id/restore`, owner only): from `trashed`, within 30 days of deletion, conditional on the deletion id and the owner. Members, roles, files (active and trashed), history and pending invitations come back unchanged. Outside the window the restore gets 409 `restore_expired`; on an active workspace, 409 `not_deleted`.
+- **Purge** by the existing sweeper (every 10 minutes and at startup):
+  1. `trashed` older than 30 days → `purging`, with a `workspace_purged` audit record.
+  2. Then the history of the workspace's files, its search entries, files, invitations, memberships, and last the workspace record.
+  3. Orphaned history rows (M2) are not touched.
+  4. The sweeper also resumes stuck `deleting` workspaces and unfinished purges.
+- **Races:** delete, restore and purge each start with a conditional update from the state they expect, so exactly one wins:
+  - 8 concurrent deletes → one deletion and one audit record;
+  - 6 concurrent restores → one;
+  - restore racing purge at the 30-day boundary, 5 rounds → either fully restored or fully purged, never mixed;
+  - joins racing a delete → none connected.
+- **Tested** (`tests/integration/workspace-lifecycle.test.js`, 14, plus the route matrix and the backup suite):
+  - an edit made just before the delete is persisted, and no write lands while deleted;
+  - after restore, the same text and history;
+  - the sweeper purges a 31-day-old workspace and keeps a 29-day-old one;
+  - other workspaces and an orphaned history row stay untouched;
+  - a second sweep purges nothing.
+- **Backup/restore:** the backup fixture now includes a transferred workspace (single owner, roles intact after restore) and a deleted workspace with a file. Both survive dump and restore, and the deleted one stays deleted and can be restored afterwards.
+
+### UI
+
+- Members dialog (owner only):
+  - **Make owner** next to each member: disabled for unverified members, with a confirmation that says the owner becomes an editor.
+  - **Delete workspace…**: requires typing the workspace name.
+- Workspace list: an owner-only **Deleted workspaces** section with the restore deadline and **Restore**.
+- An open tab of a deleted workspace shows "Workspace deleted" instead of the generic "Workspace unavailable".
+- Tests: `tests/frontend/workspace-lifecycle.test.jsx` (8) and two new cases in `tests/frontend/ide-shell.test.jsx`.
+- Production E2E (`tests/e2e/workspace-lifecycle.spec.js`, 2 tests, two browser contexts):
+  1. Alice makes Bob (verified by mail) the owner, and both open tabs switch roles.
+  2. Bob deletes the workspace. Alice's open tab shows "Workspace deleted", and her list and the URL lose the workspace. Bob restores it from Deleted workspaces. Both get the same text and roles back, and editing syncs again.
+
+### Decisions and deviations
+
+- Recorded in D2-20 "As implemented for workspaces" and D2-26 interpretation 2.
+- Ownership transfer does not call `grantMembership`, because it inserts no membership. It applies the same verification check inside its transaction, which a source test enforces (M4-T14 updated).
+- Deleted workspaces count toward the 100-workspace ownership limit until they are purged. The 409 message says so.
+- Files keep their own lifecycle states. A workspace deletion does not change them, which is what makes a restore exact.
+
+### Verification (Batch 4, local)
+
+| Check | Local (Windows, Chrome) |
+| --- | --- |
+| Vitest (with report guard) | 518/518 in 48 files, 0 skipped, guard passed |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 297/297 in 21 files, guard passed |
+| Backup suite | 12/12 |
+| Lint | clean |
+| Production build | succeeded |
+| Production E2E | 19/19 (`workspace-lifecycle.spec.js` new) |
+| Server log scan (tokens, links, addresses) | 0 of 825 lines |
+
+GitHub CI: recorded below once the run completes.
+
+### Docker Compose `mongo:7`
+
+Not run. Docker Desktop was not running on this machine (2026-12-26): `docker info` failed with "failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine … The system cannot find the file specified." I did not start Docker Desktop, because that would also start the machine's other containers. MongoDB 7.0 compatibility is covered by the 7.0.41 in-memory replica set, locally and in CI. **Outstanding:** `npm run db:up` against the compose `mongo:7` service.
+
+## M4 final report
+
+All M4 tasks are done (T1–T16, M-003, M-004, M-008):
+
+| Batch | Tasks | Commits | CI |
+| --- | --- | --- | --- |
+| 1 | Roles: T1–T4 and the role parts of T9 | `db04073` | 51861761851 |
+| 2 | Verified identity: Q14, Q16, M-004, T10–T12, T14–T16 | `3635b30` | 51928932620 |
+| 3 | Invitations: T5, T6, T13 and the rest of T9 | `a00987a` + `27b4d92` | 51932825063 |
+| 4 | Ownership and lifecycle: T7, T8, M-003 | see below | see below |
+
+**What M4 guarantees, as tested:**
+- Viewers cannot write through the API, the WebSocket or the keyboard.
+- Downgraded editors keep unsaved text frozen and can copy it.
+- Every new membership granted by someone else needs a verified email.
+- Invitations are bound to an email address, hashed and single-use.
+- Each workspace has exactly one owner after every transfer, including concurrent ones.
+- Deleted workspaces are unreachable at once, restorable for 30 days, and purged by the sweeper afterwards without touching other data or orphaned history.
+
+**Known limitations and open items:**
+- **Manual checks still open:** real Firefox, Safari and physical touch devices. Only Chrome and Chromium were run (locally and in CI).
+- **Docker Compose `mongo:7`:** not verified (Docker Desktop not running, see above).
+- **Member management by an outgoing owner:** an add, remove or role-change request that the old owner sent a few milliseconds before a transfer committed has already passed its permission check, and can still complete. The new owner can see and undo it, and it can never create a second owner or change the owner's role; tested races keep exactly one owner. Deletion and restore are not affected, because they require the caller to still be the owner in the same conditional update.
+- Ownership transfer needs both sides online for the role switch to show without a reload. Offline tabs pick up the new role when they reconnect.
+- No-mail invitations are covered by integration and component tests, not by a browser E2E.
+- Local runs need `TEMP` on drive D: (drive C: has little free space).
+
+M5 has not been started.

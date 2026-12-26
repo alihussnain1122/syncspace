@@ -71,7 +71,9 @@ export function createInvitationService({ db, config, mailer, metrics, logger = 
 
   async function requireOwner(userId, workspaceIdRaw) {
     const workspaceId = toObjectId(workspaceIdRaw);
-    const workspace = workspaceId && (await db.workspaces.findOne({ _id: workspaceId }));
+    const found = workspaceId && (await db.workspaces.findOne({ _id: workspaceId }));
+    // A deleted workspace (M4-T8) is treated like a missing one.
+    const workspace = found?.state === 'active' ? found : null;
     const membership = workspace && (await db.memberships.findOne({ workspaceId, userId }));
     if (!workspace || !membership) throw notFound('Workspace not found.');
     requirePermission(membership, 'members.manage', 'Only the workspace owner can manage invitations.');
@@ -102,7 +104,8 @@ export function createInvitationService({ db, config, mailer, metrics, logger = 
     const inv = await db.invitations.findOne({ tokenHash: hashToken(token) });
     if (!inv || invitationStatus(inv, now) !== 'pending') return null;
     const workspace = await db.workspaces.findOne({ _id: inv.workspaceId });
-    if (!workspace) return null;
+    // Invitations to a deleted workspace (M4-T8) stop working; restoring it brings them back.
+    if (!workspace || workspace.state !== 'active') return null;
     return { inv, workspace };
   }
 

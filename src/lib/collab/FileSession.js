@@ -5,6 +5,7 @@ import { Awareness } from 'y-protocols/awareness';
 import {
   CLOSE_ACCESS_REVOKED,
   CLOSE_FILE_DELETED,
+  CLOSE_WORKSPACE_DELETED,
   CLOSE_FILE_TOO_LARGE,
   CLOSE_ROLE_CHANGED,
   CLOSE_SESSION_ENDED,
@@ -27,6 +28,11 @@ const FATAL = {
   session: { code: 'session_expired', label: 'Signed out', message: 'Your session has ended. Sign in again to keep editing.' },
   access: { code: 'access_denied', label: 'No access', message: 'You no longer have access to this file.' },
   deleted: { code: 'file_deleted', label: 'File deleted', message: 'This file was deleted by a collaborator.' },
+  workspaceDeleted: {
+    code: 'workspace_deleted',
+    label: 'Workspace deleted',
+    message: 'The owner deleted this workspace. They can restore it within 30 days.',
+  },
 };
 
 export function defaultServerUrl() {
@@ -119,6 +125,7 @@ class RoomSession {
     if (code === CLOSE_SESSION_ENDED) return this.setFatal(FATAL.session);
     if (code === CLOSE_ACCESS_REVOKED) return this.setFatal(FATAL.access);
     if (code === CLOSE_FILE_DELETED) return this.setFatal(FATAL.deleted);
+    if (code === CLOSE_WORKSPACE_DELETED) return this.setFatal(FATAL.workspaceDeleted);
     if (code === CLOSE_FILE_TOO_LARGE) return this.setTooLarge();
     if (code === CLOSE_ROLE_CHANGED) return this.handleRoleChanged();
     // The browser hides HTTP status codes of rejected upgrades, so ask the

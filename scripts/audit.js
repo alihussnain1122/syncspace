@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// Reads an account's verification audit records (architecture §5.5, M4-T12).
+// Reads an account's audit records (architecture §5.5, M4-T12): email
+// verification, ownership received (M4-T7) and workspace delete / restore /
+// purge (M4-T8).
 //   node scripts/audit.js --user <email>
 // Prints one JSON line per record, oldest first. Records never contain tokens,
 // token hashes or IP addresses. Shell access only: there is no HTTP route.

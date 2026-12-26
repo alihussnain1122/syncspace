@@ -4,12 +4,16 @@ import { colorForUser } from '../../src/shared/colors.js';
 import { badRequest, conflict, HttpError, notFound } from '../lib/errors.js';
 import { toObjectId } from '../lib/http-utils.js';
 import { createLifecycle, inactiveConflict } from './lifecycle.js';
+import { WORKSPACE_RETENTION_MS } from './workspace-lifecycle.js';
 import { MEMBER_ROLES, requirePermission } from './permissions.js';
 import { withTransaction } from '../lib/transactions.js';
 
 export const TEXT_FIELD = 'content';
 const MAX_NODES_PER_WORKSPACE = 2000;
-const MAX_WORKSPACES_PER_USER = 100;
+// Ownership limit (Phase 1): owner memberships per account, counted in every
+// workspace state, so a deleted workspace counts until it is purged and a restore
+// can never exceed it. Creation and ownership transfer (M4-T7) both enforce it.
+export const MAX_WORKSPACES_PER_USER = 100;
 const VIEW_ONLY = 'You have view-only access to this workspace.';
 
 function parseMemberRole(role, fallback) {
@@ -25,6 +29,25 @@ function serializeMember(user, role) {
 
 export const EMAIL_UNVERIFIED_MESSAGE =
   "This account hasn't verified its email address yet. Ask them to verify it (or ask an administrator to verify it), then add them again.";
+export const TRANSFER_UNVERIFIED_MESSAGE =
+  "This member hasn't verified their email address yet. Ownership can only go to a verified account: ask them (or an administrator) to verify it first.";
+
+/**
+ * The Q13 rule (architecture §5.5): only accounts with a verified email receive
+ * memberships or roles granted by someone else. Shared by grantMembership and
+ * ownership transfer, so both apply exactly the same check.
+ */
+export function requireVerifiedRecipient(user, message = EMAIL_UNVERIFIED_MESSAGE) {
+  if (!user?.emailVerifiedAt) throw new HttpError(409, 'email_unverified', message);
+}
+
+const ownershipLimit = (name) =>
+  new HttpError(
+    409,
+    'ownership_limit',
+    `${name} already owns ${MAX_WORKSPACES_PER_USER} workspaces, the most one account can own (deleted workspaces count until they are purged). They need to delete one before they can take over this workspace.`,
+  );
+const transferConflict = () => conflict('Ownership or membership changed while transferring. Reload and try again.');
 
 /**
  * The only code path that gives someone a membership on another person's behalf
@@ -36,10 +59,13 @@ export const EMAIL_UNVERIFIED_MESSAGE =
  */
 export async function grantMembership(db, { workspaceId, userId, role, session }) {
   if (!MEMBER_ROLES.includes(role)) throw badRequest('Role must be "editor" or "viewer".', { field: 'role' });
+  // Nobody joins a workspace that is being deleted or is in the trash (M4-T8).
+  const workspace = await db.workspaces.findOne({ _id: workspaceId }, { projection: { state: 1 }, session });
+  if (!workspace || workspace.state !== 'active') throw notFound('Workspace not found.');
   const user = await db.users.findOne({ _id: userId }, { projection: { passwordHash: 0 }, session });
   if (!user) throw notFound('No such account.');
   if (await db.memberships.findOne({ workspaceId, userId }, { session })) throw conflict('That user is already a member.');
-  if (!user.emailVerifiedAt) throw new HttpError(409, 'email_unverified', EMAIL_UNVERIFIED_MESSAGE);
+  requireVerifiedRecipient(user);
   try {
     await db.memberships.insertOne({ workspaceId, userId, role, createdAt: new Date() }, { session });
   } catch (err) {
@@ -87,13 +113,15 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
    * to a workspace the given user is a member of. Unknown and unauthorized
    * workspaces are indistinguishable (404) so ids cannot be probed.
    */
-  async function requireMembership(userId, workspaceIdRaw) {
+  async function requireMembership(userId, workspaceIdRaw, { states = ['active'] } = {}) {
     const workspaceId = toObjectId(workspaceIdRaw);
     if (!workspaceId) throw notFound('Workspace not found.');
     const membership = await db.memberships.findOne({ workspaceId, userId });
     if (!membership) throw notFound('Workspace not found.');
     const workspace = await db.workspaces.findOne({ _id: workspaceId });
-    if (!workspace) throw notFound('Workspace not found.');
+    // G1 at workspace level (M4-T8): only active workspaces, unless the caller
+    // handles other lifecycle states itself (delete and restore).
+    if (!workspace || !states.includes(workspace.state)) throw notFound('Workspace not found.');
     return { workspace, membership };
   }
 
@@ -110,6 +138,9 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
     if (!node || !states.includes(node.state)) throw notFound('File not found.');
     const membership = await db.memberships.findOne({ workspaceId: node.workspaceId, userId });
     if (!membership) throw notFound('File not found.');
+    // G1 at workspace level (M4-T8): files of a deleted workspace are unreachable.
+    const workspace = await db.workspaces.findOne({ _id: node.workspaceId }, { projection: { state: 1 } });
+    if (!workspace || workspace.state !== 'active') throw notFound('File not found.');
     return { node, membership };
   }
 
@@ -130,7 +161,7 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       if (!memberships.length) return [];
       const roleById = new Map(memberships.map((m) => [m.workspaceId.toHexString(), m.role]));
       const workspaces = await db.workspaces
-        .find({ _id: { $in: memberships.map((m) => m.workspaceId) } })
+        .find({ _id: { $in: memberships.map((m) => m.workspaceId) }, state: 'active' })
         .sort({ createdAt: -1 })
         .toArray();
       return workspaces.map((w) => serializeWorkspace(w, roleById.get(w._id.toHexString())));
@@ -139,14 +170,18 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
     async create(userId, { name }) {
       const v = validateWorkspaceName(name);
       if (!v.ok) throw badRequest(v.error, { field: 'name' });
-      const count = await db.memberships.countDocuments({ userId, role: 'owner' });
-      if (count >= MAX_WORKSPACES_PER_USER) throw badRequest('Workspace limit reached.');
       const now = new Date();
       const seed = seedUpdate(WELCOME);
       // Workspace + owner membership + README record + seed update commit together
       // (M2-T13): a failure leaves no partial workspace behind.
       const insertedId = await withTransaction(db, async (session) => {
-        const { insertedId: wsId } = await db.workspaces.insertOne({ name: v.value, ownerId: userId, createdAt: now }, { session });
+        // The ownership limit is checked inside the transaction, after a write to
+        // the account's own record: concurrent creations and transfers to the same
+        // account conflict there and are retried, so the limit cannot be raced.
+        await db.users.updateOne({ _id: userId }, { $inc: { ownershipChanges: 1 } }, { session });
+        const count = await db.memberships.countDocuments({ userId, role: 'owner' }, { session });
+        if (count >= MAX_WORKSPACES_PER_USER) throw badRequest('Workspace limit reached.');
+        const { insertedId: wsId } = await db.workspaces.insertOne({ name: v.value, ownerId: userId, state: 'active', createdAt: now }, { session });
         await db.memberships.insertOne({ workspaceId: wsId, userId, role: 'owner', createdAt: now }, { session });
         const readme = await db.files.insertOne(
           { workspaceId: wsId, parentId: null, name: 'README.md', type: 'file', state: 'active', createdBy: userId, createdAt: now, updatedAt: now },
@@ -158,6 +193,110 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       });
       const ws = await db.workspaces.findOne({ _id: insertedId });
       return serializeWorkspace(ws, 'owner');
+    },
+
+    /** The owner's deleted workspaces that can still be restored (M4-T8). */
+    async listDeleted(userId) {
+      const owned = await db.memberships.find({ userId, role: 'owner' }, { projection: { workspaceId: 1 } }).toArray();
+      if (!owned.length) return [];
+      const rows = await db.workspaces
+        .find({ _id: { $in: owned.map((m) => m.workspaceId) }, state: { $in: ['deleting', 'trashed'] } })
+        .sort({ deletingAt: -1 })
+        .toArray();
+      return rows.map((w) => ({
+        id: w._id.toHexString(),
+        name: w.name,
+        state: w.state,
+        deletedAt: w.trashedAt ?? w.deletingAt ?? null,
+        restoreUntil: w.trashedAt ? new Date(w.trashedAt.getTime() + WORKSPACE_RETENTION_MS) : null,
+      }));
+    },
+
+    /**
+     * Ownership transfer (M4-T7, architecture §2.4/§5.5): the owner makes another
+     * member the owner and becomes an editor. The recipient must be a verified
+     * member below the ownership limit. One transaction moves `workspaces.ownerId`
+     * and both membership roles, each conditional on the state read before, and
+     * writes the audit record: it commits whole or not at all, and concurrent
+     * transfers (or a concurrent deletion) leave exactly one owner.
+     */
+    async transferOwnership(userId, workspaceIdRaw, { memberId } = {}) {
+      const tally = (result) => metrics?.ownershipTransfers?.inc({ result });
+      const { workspace, membership } = await requireMembership(userId, workspaceIdRaw);
+      requirePermission(membership, 'workspace.transfer', 'Only the workspace owner can transfer ownership.');
+      const recipientId = toObjectId(memberId);
+      if (!recipientId) {
+        tally('invalid');
+        throw badRequest('Choose the member who should become the owner.', { field: 'memberId' });
+      }
+      if (recipientId.equals(userId)) {
+        tally('invalid');
+        throw badRequest('You already own this workspace.', { field: 'memberId' });
+      }
+      const target = await db.memberships.findOne({ workspaceId: workspace._id, userId: recipientId });
+      const recipient = target && (await db.users.findOne({ _id: recipientId }, { projection: { name: 1, email: 1, emailVerifiedAt: 1 } }));
+      if (!target || !recipient) {
+        tally('invalid');
+        throw notFound('Member not found.');
+      }
+      const now = new Date();
+      try {
+        await withTransaction(db, async (session) => {
+          // Serializes ownership changes for the recipient (see create); re-reads
+          // the verification state inside the transaction.
+          await db.users.updateOne({ _id: recipientId }, { $inc: { ownershipChanges: 1 } }, { session });
+          const fresh = await db.users.findOne({ _id: recipientId }, { projection: { emailVerifiedAt: 1 }, session });
+          requireVerifiedRecipient(fresh, TRANSFER_UNVERIFIED_MESSAGE);
+          const owned = await db.memberships.countDocuments({ userId: recipientId, role: 'owner' }, { session });
+          if (owned >= MAX_WORKSPACES_PER_USER) throw ownershipLimit(recipient.name);
+          const ws = await db.workspaces.updateOne(
+            { _id: workspace._id, state: 'active', ownerId: userId },
+            { $set: { ownerId: recipientId, ownerChangedAt: now } },
+            { session },
+          );
+          if (ws.modifiedCount !== 1) throw transferConflict();
+          const demoted = await db.memberships.updateOne(
+            { workspaceId: workspace._id, userId, role: 'owner' },
+            { $set: { role: 'editor', roleChangedAt: now, roleChangedBy: userId } },
+            { session },
+          );
+          if (demoted.modifiedCount !== 1) throw transferConflict();
+          const promoted = await db.memberships.updateOne(
+            { workspaceId: workspace._id, userId: recipientId, role: { $in: MEMBER_ROLES } },
+            { $set: { role: 'owner', roleChangedAt: now, roleChangedBy: userId } },
+            { session },
+          );
+          if (promoted.modifiedCount !== 1) throw transferConflict();
+          await db.auditEvents.insertOne(
+            { type: 'ownership_transferred', workspaceId: workspace._id, userId: recipientId, fromUserId: userId, actor: userId.toHexString(), previousRole: target.role, createdAt: now },
+            { session },
+          );
+        });
+      } catch (err) {
+        tally(err?.code === 'email_unverified' ? 'unverified' : err?.code === 'ownership_limit' ? 'limit' : 'conflict');
+        throw err;
+      }
+      tally('transferred');
+      logger?.info?.('workspace.ownership_transferred', 'Ownership transferred', { workspaceId: workspace._id.toHexString(), from: userId.toHexString(), to: recipientId.toHexString() });
+      // Both people reconnect with their new roles (4405, as for any role change).
+      await realtime.roleChanged(workspace._id.toHexString(), userId.toHexString());
+      await realtime.roleChanged(workspace._id.toHexString(), recipientId.toHexString());
+      return { workspace: serializeWorkspace(workspace, 'editor'), owner: serializeMember(recipient, 'owner') };
+    },
+
+    /** Owner deletes the workspace (M4-T8): fence, drain every room, trash for 30 days. */
+    async deleteWorkspace(userId, workspaceIdRaw) {
+      const { workspace, membership } = await requireMembership(userId, workspaceIdRaw, { states: ['active', 'deleting', 'trashed'] });
+      requirePermission(membership, 'workspace.delete', 'Only the workspace owner can delete the workspace.');
+      return lifecycle.workspaces.delete(userId, workspace);
+    },
+
+    /** Owner restores a deleted workspace within 30 days (M4-T8). */
+    async restoreWorkspace(userId, workspaceIdRaw) {
+      const { workspace, membership } = await requireMembership(userId, workspaceIdRaw, { states: ['active', 'deleting', 'trashed', 'purging'] });
+      requirePermission(membership, 'workspace.delete', 'Only the workspace owner can restore the workspace.');
+      const restored = await lifecycle.workspaces.restore(userId, workspace);
+      return serializeWorkspace(restored, membership.role);
     },
 
     async get(userId, workspaceId) {

@@ -140,8 +140,27 @@ export function createApiApp({ db, config, auth, workspaces, verification, invit
     res.status(201).json({ workspace: await workspaces.create(req.user._id, body(req)) });
   }));
 
+  // The owner's deleted workspaces that can still be restored (M4-T8). Registered
+  // before /:workspaceId so "deleted" is never read as an id.
+  app.get('/api/workspaces/deleted', requireAuth, wrap(async (req, res) => {
+    res.json({ workspaces: await workspaces.listDeleted(req.user._id) });
+  }));
+
   app.get('/api/workspaces/:workspaceId', requireAuth, wrap(async (req, res) => {
     res.json({ workspace: await workspaces.get(req.user._id, req.params.workspaceId) });
+  }));
+
+  // --- workspace lifecycle and ownership (M4-T7, M4-T8) ------------------------
+  app.delete('/api/workspaces/:workspaceId', requireAuth, wrap(async (req, res) => {
+    res.json(await workspaces.deleteWorkspace(req.user._id, req.params.workspaceId));
+  }));
+
+  app.post('/api/workspaces/:workspaceId/restore', requireAuth, wrap(async (req, res) => {
+    res.json({ workspace: await workspaces.restoreWorkspace(req.user._id, req.params.workspaceId) });
+  }));
+
+  app.post('/api/workspaces/:workspaceId/transfer', requireAuth, wrap(async (req, res) => {
+    res.json(await workspaces.transferOwnership(req.user._id, req.params.workspaceId, { memberId: body(req).memberId }));
   }));
 
   app.get('/api/workspaces/:workspaceId/members', requireAuth, wrap(async (req, res) => {

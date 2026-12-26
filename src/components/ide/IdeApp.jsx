@@ -81,7 +81,10 @@ export default function IdeApp({ workspaceId }) {
     onRefreshError,
   });
   const { tabs, activeId, setActiveId, openFile, closeTab: closeTabNow, removeTabs } = useTabs({ workspaceId, tree, nodesById });
-  const onAccessDenied = useCallback((message) => setWorkspace({ status: 'notfound', data: null, error: message }), [setWorkspace]);
+  const onAccessDenied = useCallback(
+    (message, code) => setWorkspace({ status: code === 'workspace_deleted' ? 'deleted' : 'notfound', data: null, error: message }),
+    [setWorkspace],
+  );
   // M4 roles: the workspace role decides whether this user may edit. A role change
   // (4405 on any socket) reloads it and applies it to every open file.
   const role = workspace.data?.role;
@@ -179,6 +182,20 @@ export default function IdeApp({ workspaceId }) {
     return (
       <FullPageMessage title="Cannot reach SyncSpace" action={<Button onClick={session.reload}>Try again</Button>}>
         {session.error?.message}
+      </FullPageMessage>
+    );
+  }
+  if (workspace.status === 'deleted') {
+    return (
+      <FullPageMessage
+        title="Workspace deleted"
+        action={
+          <Link href="/" className="rounded-md bg-elevated px-3.5 py-2 text-sm font-medium hover:bg-hover">
+            Back to workspaces
+          </Link>
+        }
+      >
+        The owner deleted this workspace. Edits that reached the server are kept, and the owner can restore the workspace within 30 days.
       </FullPageMessage>
     );
   }
@@ -312,6 +329,8 @@ export default function IdeApp({ workspaceId }) {
         currentUser={user}
         onlineUserIds={onlineUserIds}
         onLeft={() => router.replace('/')}
+        onTransferred={onRoleChanged}
+        onDeleted={() => router.replace('/')}
       />
 
       <Dialog

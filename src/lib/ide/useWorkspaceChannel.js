@@ -48,7 +48,10 @@ export function useWorkspaceChannel({ workspaceId, user, workspaceReady, activeI
     onAccessDeniedRef.current = onAccessDenied;
   });
   useEffect(() => {
-    if (wsState?.fatal?.code === 'access_denied') onAccessDeniedRef.current(wsState.fatal.message);
+    const code = wsState?.fatal?.code;
+    // M4-T8: the owner deleted the workspace (4410) — same end for this page as
+    // lost access, but the page says what happened.
+    if (code === 'access_denied' || code === 'workspace_deleted') onAccessDeniedRef.current(wsState.fatal.message, code);
   }, [wsState?.fatal]);
 
   return { wsSession, wsState };

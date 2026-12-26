@@ -7,6 +7,7 @@ import { api } from '../lib/api';
 import { useSession } from '../lib/useSession';
 import { Avatar, Button, ErrorBanner, FullPageLoading, FullPageMessage, Logo, Spinner, TextField } from './ui/primitives';
 import VerifyEmailBanner from './VerifyEmailBanner';
+import DeletedWorkspaces from './DeletedWorkspaces';
 
 export default function WorkspaceList() {
   const router = useRouter();
@@ -121,6 +122,7 @@ export default function WorkspaceList() {
               </ul>
             )}
           </section>
+          {list.status === 'ready' && <DeletedWorkspaces onRestored={load} />}
         </div>
       </main>
     </div>

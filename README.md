@@ -203,6 +203,24 @@ Owners invite people who don't have an account yet, or who should join by email,
 3. The administrator confirms the address out of band and runs `npm run admin:verify-email -- --email <address> --reason "<how you confirmed it>" --operator <name>`. This writes an audit record.
 4. The invitee opens the link again (or presses **Check again**) and accepts.
 
+### Ownership transfer
+
+A workspace has exactly one owner. The owner can hand it to another member from **Members → Make owner**:
+
+- The new owner must already be a member and have a **verified email address** (the button is disabled for unverified members, and the server refuses them with "verify first").
+- Each account can own at most **100 workspaces**, deleted ones included until they are purged. If the new owner is already at the limit, the transfer is refused with a message saying so, and nothing changes.
+- The previous owner becomes an **editor**. Both see their new role immediately in open tabs. Only the new owner can transfer it back.
+- The transfer is all or nothing: the workspace owner and both roles change in one database transaction, and it is recorded in the audit log under the new owner (`npm run admin:audit -- --user <their email>`). Deleting, restoring and purging a workspace are recorded under the owner who deleted it. Concurrent transfers never leave two owners.
+
+### Deleting and restoring workspaces
+
+The owner deletes a workspace from **Members → Delete workspace…** (typing its name to confirm). To leave a workspace you own without deleting it, make someone else the owner first.
+
+- Every member loses access immediately: open tabs close with "Workspace deleted", the workspace disappears from everyone's list, and no one can join, edit or accept an invitation to it. Edits the server received before the deletion are kept.
+- For **30 days** the owner sees it under **Deleted workspaces** on the workspace list and can **Restore** it, with all members, roles, files, trash, history and pending invitations as they were.
+- After 30 days the background sweeper deletes it permanently: files, their history, invitations and memberships. Deletion, restore and the sweeper cannot run over each other: exactly one of them wins, and a deletion interrupted by a restart is finished by the sweeper.
+- Back up first if you might need a workspace after its 30 days (see "Backup and restore"). Deleted workspaces are included in backups and keep their state when restored.
+
 ### Orphaned history
 
 History rows whose file record is missing (left by Phase 1) are **marked, never deleted automatically**: migration M-006 and the lifecycle sweeper add `orphan: { detectedAt, runId }`, write a report to `migration_reports`, and expose `doc_updates_orphan_rows` in `/api/metrics`. Permanent cleanup is a separate, manual step that needs its own approval for each run:

@@ -4,6 +4,7 @@ import {
   CLOSE_ROLE_CHANGED,
   CLOSE_FILE_DELETED,
   CLOSE_SESSION_ENDED,
+  CLOSE_WORKSPACE_DELETED,
   COLLAB_PATH,
 } from '../../src/shared/protocol.js';
 import { colorForUser } from '../../src/shared/colors.js';
@@ -31,7 +32,10 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
   // G2 fence registry (M2-T7): fileId hex -> deletionId. A fenced file gets no new
   // room and no new connection in this process.
   const fences = new Map();
-  const isFenced = (key) => key.startsWith('file:') && fences.has(key.slice(5));
+  // The same fence at workspace level (M4-T8): workspaceId hex -> deletionId. A
+  // fenced workspace gets no new room (file or workspace) and no new connection.
+  const workspaceFences = new Map();
+  const isFenced = (key, workspaceId) => (key.startsWith('file:') && fences.has(key.slice(5))) || (workspaceId !== undefined && workspaceFences.has(workspaceId));
   const limits = { maxFileTextChars: config.maxFileTextChars, maxFileStateBytes: config.maxFileStateBytes };
   // Echo the request id (M1-T3) in the 101 response; ids are validated or generated, so header-safe.
   wss.on('headers', (headers, req) => {
@@ -40,7 +44,7 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
 
   /** Returns the room, or null if the file is fenced for deletion. */
   function getRoom(key, init) {
-    if (isFenced(key)) return null;
+    if (isFenced(key, init.workspaceId)) return null;
     let room = rooms.get(key);
     if (!room) {
       // Inserted synchronously, so concurrent joins share one load (no
@@ -104,6 +108,10 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
     } else {
       workspaceId = id;
     }
+    // G1 at workspace level (M4-T8): a workspace being deleted, in the trash or
+    // being purged is refused like a missing one.
+    const workspace = await db.workspaces.findOne({ _id: workspaceId }, { projection: { state: 1 } });
+    if (!workspace || workspace.state !== 'active') return { status: 404, text: 'Not Found' };
     const membership = await db.memberships.findOne({ workspaceId, userId });
     if (!membership) return { status: 403, text: 'Forbidden' };
 
@@ -137,7 +145,7 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
     }
     if (!result.ok) return reject(socket, result.status, result.text, req.id);
     // G2, re-checked after every await (M2-T7): a deletion may have fenced the file meanwhile.
-    const fenced = () => isFenced(result.key);
+    const fenced = () => isFenced(result.key, result.init.workspaceId);
     await testHooks.afterAuthorize?.(result.key);
     if (fenced()) return reject(socket, 404, 'Not Found', req.id);
 
@@ -236,6 +244,34 @@ export function createCollabServer({ db, auth, config, logger = defaultLogger, m
       for (const id of fileIds) if (fences.get(id) === deletionId) fences.delete(id);
     },
     isFenced: (fileId) => fences.has(fileId),
+    /** M4-T8: fence a whole workspace (every file room and the workspace room). */
+    fenceWorkspace(workspaceId, deletionId) {
+      workspaceFences.set(workspaceId, deletionId);
+    },
+    unfenceWorkspace(workspaceId, deletionId) {
+      if (workspaceFences.get(workspaceId) === deletionId) workspaceFences.delete(workspaceId);
+    },
+    isWorkspaceFenced: (workspaceId) => workspaceFences.has(workspaceId),
+    /**
+     * Workspace deletion drain (M4-T8), the same steps as drainFiles for every room
+     * of the workspace: write stop, final flush, close with 4410, disable
+     * persistence, destroy. A failed flush keeps that room fenced and read-only in
+     * memory and rejects (the caller answers 503; the sweeper finishes later).
+     */
+    async drainWorkspace(workspaceId) {
+      const targets = [...rooms.values()].filter((room) => room.workspaceId === workspaceId);
+      const results = await Promise.allSettled(
+        targets.map(async (room) => {
+          await room.load().catch(() => {});
+          await room.stopWritesAndFlush();
+          if (rooms.get(room.key) === room) rooms.delete(room.key);
+          room.closeConnections(() => true, CLOSE_WORKSPACE_DELETED, 'Workspace deleted');
+          await room.destroy();
+        }),
+      );
+      const failed = results.find((r) => r.status === 'rejected');
+      if (failed) throw failed.reason;
+    },
     /**
      * Deletion drain (architecture §2.3 step 5) for fenced files: write stop (G3),
      * final flush (edits accepted before the stop are kept), close with 4404,

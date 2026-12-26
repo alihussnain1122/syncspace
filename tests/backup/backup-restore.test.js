@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { BSON, MongoClient } from 'mongodb';
+import { BSON, MongoClient, ObjectId } from 'mongodb';
 import { addMember, createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, testDbName, waitFor, withDatabase, verifyEmail } from '../helpers/harness.js';
 import { connectDatabase } from '../../server/db.js';
 import { loadUpdates } from '../../server/collab/persistence.js';
@@ -59,6 +59,11 @@ let afterBackup;
 let archive;
 let backupOutput;
 let alice;
+let bob;
+// M4 Batch 4: a workspace whose ownership was transferred to Bob, and one Alice deleted.
+let transferredWs;
+let deletedWs;
+let deletedFile;
 let sourceMigrations;
 const restoredDbs = [];
 
@@ -127,7 +132,7 @@ async function seedThroughTheApp() {
   const sessions = [];
   try {
     alice = await registerUser(server.baseUrl, 'Alice');
-    const bob = await registerUser(server.baseUrl, 'Bob');
+    bob = await registerUser(server.baseUrl, 'Bob');
     await verifyEmail(server, bob); // M4-T16: only verified accounts can be added (Q13)
     const ws = await createWorkspace(server.baseUrl, alice, 'Backup source');
     await addMember(server.baseUrl, alice, ws.id, bob.email);
@@ -167,6 +172,21 @@ async function seedThroughTheApp() {
     for (const s of sessions) await waitFor(() => s.getStatus().kind === 'saved', { message: 'saved', timeout: 15_000 });
     const del = await request(server.baseUrl, `/api/files/${doomed.id}`, { method: 'DELETE', cookie: alice.cookie });
     expect(del.status).toBe(200);
+    // M4-T7: a transferred workspace (Bob owner, Alice editor) must survive the round trip.
+    transferredWs = await createWorkspace(server.baseUrl, alice, 'Handed over');
+    await addMember(server.baseUrl, alice, transferredWs.id, bob.email);
+    const t = await request(server.baseUrl, `/api/workspaces/${transferredWs.id}/transfer`, { method: 'POST', cookie: alice.cookie, body: { memberId: bob.id } });
+    expect(t.status).toBe(200);
+    // M4-T8: a deleted workspace with history stays restorable after a restore of the backup.
+    deletedWs = await createWorkspace(server.baseUrl, alice, 'Deleted but restorable');
+    deletedFile = await createFile(server.baseUrl, alice, deletedWs.id, 'kept.js');
+    const k = openFile(server, alice, deletedFile.id);
+    sessions.push(k);
+    await waitFor(() => k.state.synced, { message: 'sync' });
+    k.ytext.insert(0, 'kept in a deleted workspace\n');
+    await waitFor(() => k.getStatus().kind === 'saved', { message: 'saved', timeout: 15_000 });
+    const wsDel = await request(server.baseUrl, `/api/workspaces/${deletedWs.id}`, { method: 'DELETE', cookie: alice.cookie });
+    expect(wsDel.status).toBe(200);
   } finally {
     for (const s of sessions) s.destroy();
     await server.stop(); // graceful: flushes every room
@@ -210,6 +230,7 @@ describe('backup and restore (M2-T14)', () => {
     expect(sourceFiles.filter((f) => f.type === 'file').length).toBeGreaterThanOrEqual(7); // incl. the seeded README
     expect(sourceFiles.some((f) => f.type === 'folder')).toBe(true);
     expect(sourceFiles.some((f) => f.state === 'trashed')).toBe(true);
+    expect(sourceTexts[deletedFile.id]).toBe('kept in a deleted workspace\n');
     expect(texts.some((t) => t.includes('🎉'))).toBe(true);
     expect(texts.some((t) => t.length > 150_000)).toBe(true);
     expect(texts).toContain('');
@@ -278,8 +299,20 @@ describe('backup and restore (M2-T14)', () => {
       // Sessions were restored: the cookie issued by the source still works.
       const me = await request(server.baseUrl, '/api/auth/me', { cookie: alice.cookie });
       expect(me.status).toBe(200);
+      // M4-T7: exactly one owner, and it is still Bob.
+      const owners = await client.db(target).collection('memberships').find({ workspaceId: new ObjectId(transferredWs.id), role: 'owner' }).toArray();
+      expect(owners.map((m) => String(m.userId))).toEqual([bob.id]);
+      expect(String((await client.db(target).collection('workspaces').findOne({ _id: new ObjectId(transferredWs.id) })).ownerId)).toBe(bob.id);
+      expect((await request(server.baseUrl, `/api/workspaces/${transferredWs.id}`, { cookie: alice.cookie })).json.workspace.role).toBe('editor');
+      expect((await request(server.baseUrl, `/api/workspaces/${transferredWs.id}`, { cookie: bob.cookie })).json.workspace.role).toBe('owner');
+      // M4-T8: the deleted workspace is still deleted, listed for Alice and restorable.
+      expect((await request(server.baseUrl, `/api/workspaces/${deletedWs.id}`, { cookie: alice.cookie })).status).toBe(404);
+      const deleted = (await request(server.baseUrl, '/api/workspaces/deleted', { cookie: alice.cookie })).json.workspaces;
+      expect(deleted.map((w) => w.id)).toEqual([deletedWs.id]);
+      expect((await request(server.baseUrl, `/api/workspaces/${deletedWs.id}/restore`, { method: 'POST', cookie: alice.cookie, body: {} })).status).toBe(200);
       const files = await client.db(target).collection('files').find({ type: 'file', state: 'active' }).toArray();
       expect(files.length).toBeGreaterThan(0);
+      expect(files.map((f) => String(f._id))).toContain(deletedFile.id);
       for (const f of files) {
         const s = openFile(server, alice, String(f._id));
         sessions.push(s);

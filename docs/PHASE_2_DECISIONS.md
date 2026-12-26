@@ -218,6 +218,14 @@ Move tree, tab and session logic out of `IdeApp.jsx` into `src/lib/ide/` hooks. 
 - More states to test, covered by dedicated race and recovery tests (M2-T7 to M2-T12).
 - The fence is per process, which is enough because of D2-12. A multi-instance future would need a shared fence; the durable `deleting` state already gives cross-process protection at authorization time.
 
+**As implemented for workspaces (M4-T8, Batch 4):**
+- The workspace record carries its own `state` (M-003 sets `active` on existing records). Files keep their own states; deleting a workspace does not touch them, so a restore gives back exactly the files, trash and history it had.
+- Delete: `active → deleting` (conditional on the caller still being the owner), a workspace-wide fence in the collab server, write stop and flush for every workspace and file room, close code **4410** (no reconnect), then `deleting → trashed` with an audit record in one transaction.
+- Restore is allowed only from `trashed` and only within 30 days of deletion. Restore and purge both start with a conditional update from `trashed`, so exactly one wins.
+- The existing sweeper purges trashed workspaces after 30 days: `trashed → purging` with an audit record, then history of the workspace's files, search entries, files, invitations, memberships, and last the workspace record. Orphaned history (D2-22) is never touched. It also resumes `deleting` workspaces (at startup, or older than 2 minutes) and unfinished purges.
+- Every access path treats a non-active workspace as missing (404): REST routes, the collab upgrade, invitation preview/accept/management and `grantMembership`. The owner's own list (`GET /api/workspaces/deleted`) and restore are the only exceptions.
+- Deleted workspaces still count toward the owner's 100-workspace limit until they are purged.
+
 ## D2-21. Trash purge by sweeper, not a TTL index — engineering default
 A TTL index on `files.trashedAt` would delete file records and leave their `doc_updates` (and search entries) orphaned, because TTL cannot cascade. A sweeper (at startup, then every 10 minutes) purges history, then index entries, then records, idempotently and in order. TTL indexes remain fine for `activity` and expired `invitations`, which have no dependent data.
 
@@ -291,7 +299,7 @@ A TTL index on `files.trashedAt` would delete file records and leave their `doc_
 
 **Interpretations recorded (change on request):**
 1. **Creating your own workspace is out of scope.** The creator's owner membership is not granted by someone else and carries no identity-binding risk. Applying the rule would block every unverified user, including all users on a server without mail until an operator acts.
-2. **Ownership transfer counts as a grant.** The recipient must be verified, because ownership brings member management.
+2. **Ownership transfer counts as a grant.** The recipient must be verified, because ownership brings member management. *As implemented (Batch 4):* the recipient is already a member, so no membership is inserted and `grantMembership` is not called; the transfer applies the same check (`requireVerifiedRecipient`, shared with `grantMembership`) to a fresh read inside its transaction, which a source test enforces.
 3. **Editor ↔ viewer role changes for existing members are allowed** regardless of verification. They don't widen access beyond what the member already had as an editor.
 
 **Effect on existing tests:** Phase 1 tests that add Bob as a member gain a verification setup step. No assertion changes (M4-T16).

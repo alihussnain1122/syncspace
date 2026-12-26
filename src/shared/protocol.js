@@ -33,6 +33,8 @@ export const CLOSE_ACCESS_REVOKED = 4403;
 // or freeze the tab if it holds unsaved edits (architecture §3.2).
 export const CLOSE_ROLE_CHANGED = 4405;
 export const CLOSE_FILE_DELETED = 4404;
+// The workspace was deleted by its owner (M4-T8); every room in it is closed.
+export const CLOSE_WORKSPACE_DELETED = 4410;
 // The update would have taken the file past its size limit; it was not applied.
 export const CLOSE_FILE_TOO_LARGE = 4413;
 export const CLOSE_SESSION_ENDED = 4401;

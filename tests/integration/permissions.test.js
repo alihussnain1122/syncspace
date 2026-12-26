@@ -60,6 +60,21 @@ async function workspaceWith(user, role) {
 }
 
 const W = () => `/api/workspaces/${ws.id}`;
+/** The account that owns a workspaceWith(user, role) workspace. */
+const ownerOf = (user, role) => (role === 'owner' ? user : owner);
+/** A deleted (trashed) workspace in which `user` has `role` (M4-T8). */
+async function deletedWorkspaceWith(user, role) {
+  const w = await workspaceWith(user, role);
+  expect((await call('DELETE', `/api/workspaces/${w.id}`, ownerOf(user, role))).status).toBe(200);
+  return w;
+}
+/** A workspace in which `user` has `role`, plus a verified editor to transfer it to (M4-T7). */
+async function transferable(user, role) {
+  const w = await workspaceWith(user, role);
+  const recipient = await verifiedAccount(unique('Heir'));
+  expect((await call('POST', `/api/workspaces/${w.id}/members`, ownerOf(user, role), { email: recipient.email })).status).toBe(201);
+  return { w, recipient };
+}
 /** A pending invitation in the matrix workspace, created by the owner. */
 async function freshInvitation() {
   const res = await call('POST', `${W()}/invitations`, owner, { email: `${unique('invitee')}@example.test`, delivery: 'manual' });
@@ -72,6 +87,24 @@ async function freshInvitation() {
 // status per role.
 const MATRIX = [
   { route: 'GET /api/workspaces/:workspaceId', run: (u) => call('GET', W(), u), expect: { owner: 200, editor: 200, viewer: 200, outsider: 404 } },
+  {
+    route: 'DELETE /api/workspaces/:workspaceId',
+    run: async (u, role) => call('DELETE', `/api/workspaces/${(await workspaceWith(u, role)).id}`, u),
+    expect: { owner: 200, editor: 403, viewer: 403, outsider: 404 },
+  },
+  {
+    route: 'POST /api/workspaces/:workspaceId/restore',
+    run: async (u, role) => call('POST', `/api/workspaces/${(await deletedWorkspaceWith(u, role)).id}/restore`, u, {}),
+    expect: { owner: 200, editor: 403, viewer: 403, outsider: 404 },
+  },
+  {
+    route: 'POST /api/workspaces/:workspaceId/transfer',
+    run: async (u, role) => {
+      const { w, recipient } = await transferable(u, role);
+      return call('POST', `/api/workspaces/${w.id}/transfer`, u, { memberId: recipient.id });
+    },
+    expect: { owner: 200, editor: 403, viewer: 403, outsider: 404 },
+  },
   { route: 'GET /api/workspaces/:workspaceId/members', run: (u) => call('GET', `${W()}/members`, u), expect: { owner: 200, editor: 200, viewer: 200, outsider: 404 } },
   {
     route: 'POST /api/workspaces/:workspaceId/members',
@@ -197,6 +230,8 @@ describe('permission matrix (M4-T1, M4-T2)', () => {
       'trash.purge': ['owner'],
       'members.manage': ['owner'],
       'workspace.leave': ['editor', 'viewer'],
+      'workspace.transfer': ['owner'],
+      'workspace.delete': ['owner'],
     });
     expect(can(undefined, 'files.read')).toBe(false);
     expect(can('viewer', 'no.such.action')).toBe(false);

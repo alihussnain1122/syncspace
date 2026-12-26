@@ -28,6 +28,10 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
     fence: (...a) => realtimeRef.current?.fence(...a),
     unfence: (...a) => realtimeRef.current?.unfence(...a),
     drainFiles: async (...a) => realtimeRef.current?.drainFiles(...a),
+    // Workspace lifecycle (M4-T8).
+    fenceWorkspace: (...a) => realtimeRef.current?.fenceWorkspace(...a),
+    unfenceWorkspace: (...a) => realtimeRef.current?.unfenceWorkspace(...a),
+    drainWorkspace: async (...a) => realtimeRef.current?.drainWorkspace(...a),
     treeChanged: (...a) => realtimeRef.current?.treeChanged(...a),
     sessionEnded: (...a) => realtimeRef.current?.sessionEnded(...a),
   };

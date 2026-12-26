@@ -10,6 +10,8 @@ import { forbidden } from '../lib/errors.js';
 //   trash.purge        ✓      —       —
 //   members.manage     ✓      —       —    add, change role, remove someone else
 //   workspace.leave    —      ✓       ✓    the owner transfers ownership first
+//   workspace.transfer ✓      —       —    make another (verified) member the owner (M4-T7)
+//   workspace.delete   ✓      —       —    delete and restore the workspace (M4-T8)
 //
 // Collaboration rooms apply files.write per message (server/collab/room.js):
 // a viewer's document updates are dropped.
@@ -22,6 +24,8 @@ const TABLE = {
   'trash.purge': ['owner'],
   'members.manage': ['owner'],
   'workspace.leave': ['editor', 'viewer'],
+  'workspace.transfer': ['owner'],
+  'workspace.delete': ['owner'],
 };
 
 export const ACTIONS = Object.keys(TABLE);

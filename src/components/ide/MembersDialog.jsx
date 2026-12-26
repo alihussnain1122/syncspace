@@ -8,7 +8,7 @@ import InvitationsPanel from './InvitationsPanel';
 const ROLE_NAMES = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' };
 const SELECT_CLASS = 'h-7 rounded-md border border-border bg-elevated px-1.5 text-xs text-fg disabled:opacity-60';
 
-export default function MembersDialog({ open, onClose, workspace, currentUser, onlineUserIds, onLeft }) {
+export default function MembersDialog({ open, onClose, workspace, currentUser, onlineUserIds, onLeft, onTransferred, onDeleted }) {
   const [state, setState] = useState({ status: 'loading', members: [], error: null });
   const [email, setEmail] = useState('');
   const [newRole, setNewRole] = useState('editor');
@@ -20,6 +20,12 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState(null);
   const [confirmRemove, setConfirmRemove] = useState(null);
+  // M4-T7 / M4-T8: the member being made owner, and the delete confirmation.
+  const [confirmTransfer, setConfirmTransfer] = useState(null);
+  const [transferState, setTransferState] = useState({ busy: false, error: null });
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteName, setDeleteName] = useState('');
+  const [deleteState, setDeleteState] = useState({ busy: false, error: null });
   const inputRef = useRef(null);
   const isOwner = workspace?.role === 'owner';
 
@@ -83,6 +89,85 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
       setRemoving(null);
       setConfirmRemove(null);
     }
+  }
+
+  async function doTransfer(member) {
+    setTransferState({ busy: true, error: null });
+    try {
+      await api(`/api/workspaces/${workspace.id}/transfer`, { method: 'POST', body: { memberId: member.id } });
+      setConfirmTransfer(null);
+      setTransferState({ busy: false, error: null });
+      await onTransferred?.();
+      await load();
+    } catch (err) {
+      setTransferState({ busy: false, error: err.message });
+    }
+  }
+
+  async function doDelete() {
+    setDeleteState({ busy: true, error: null });
+    try {
+      await api(`/api/workspaces/${workspace.id}`, { method: 'DELETE' });
+      onDeleted?.();
+    } catch (err) {
+      setDeleteState({ busy: false, error: err.message });
+    }
+  }
+
+  if (confirmTransfer) {
+    return (
+      <Dialog
+        open
+        onClose={() => {
+          setConfirmTransfer(null);
+          setTransferState({ busy: false, error: null });
+        }}
+        title={`Make ${confirmTransfer.name} the owner?`}
+        description={`${confirmTransfer.name} will manage members, invitations and the workspace itself, and can delete it. You will become an editor. Only the new owner can transfer ownership back.`}
+        footer={
+          <>
+            <Button onClick={() => setConfirmTransfer(null)}>Cancel</Button>
+            <Button variant="danger" loading={transferState.busy} onClick={() => doTransfer(confirmTransfer)}>
+              Make owner
+            </Button>
+          </>
+        }
+      >
+        {transferState.error && <ErrorBanner>{transferState.error}</ErrorBanner>}
+      </Dialog>
+    );
+  }
+
+  if (confirmDelete) {
+    const matches = deleteName.trim() === workspace.name;
+    return (
+      <Dialog
+        open
+        onClose={() => {
+          setConfirmDelete(false);
+          setDeleteName('');
+          setDeleteState({ busy: false, error: null });
+        }}
+        title={`Delete ${workspace.name}?`}
+        description="Every member loses access at once and open files close. Edits already received are kept. You can restore the workspace from your workspace list for 30 days; after that it and all its files are deleted forever."
+        footer={
+          <>
+            <Button onClick={() => setConfirmDelete(false)}>Cancel</Button>
+            <Button variant="danger" loading={deleteState.busy} disabled={!matches} onClick={doDelete}>
+              Delete workspace
+            </Button>
+          </>
+        }
+      >
+        <TextField
+          label={`Type "${workspace.name}" to confirm`}
+          value={deleteName}
+          onChange={(e) => setDeleteName(e.target.value)}
+          autoComplete="off"
+        />
+        {deleteState.error && <ErrorBanner className="mt-2">{deleteState.error}</ErrorBanner>}
+      </Dialog>
+    );
   }
 
   if (confirmRemove) {
@@ -211,6 +296,18 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
                     {ROLE_NAMES[m.role] ?? m.role}
                   </span>
                 )}
+                {isOwner && m.role !== 'owner' && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Make ${m.name} owner`}
+                    disabled={m.emailVerified === false}
+                    title={m.emailVerified === false ? 'Ownership can only go to a member with a verified email address.' : undefined}
+                    onClick={() => setConfirmTransfer(m)}
+                  >
+                    Make owner
+                  </Button>
+                )}
                 {canRemove && (
                   <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(m)}>
                     {m.id === currentUser.id ? 'Leave' : 'Remove'}
@@ -222,6 +319,17 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
         </ul>
       )}
       {isOwner && open && <InvitationsPanel workspace={workspace} draft={inviteDraft} setDraft={setInviteDraft} />}
+      {isOwner && (
+        <section className="mt-5 rounded-md border border-danger/30 p-3" aria-labelledby="delete-heading">
+          <h3 id="delete-heading" className="text-sm font-semibold">Delete workspace</h3>
+          <p className="mt-1 text-xs text-muted">
+            Removes access for everyone. You can restore it for 30 days. To leave instead, make another member the owner first.
+          </p>
+          <Button size="sm" variant="danger" className="mt-2" onClick={() => setConfirmDelete(true)}>
+            Delete workspace…
+          </Button>
+        </section>
+      )}
     </Dialog>
   );
 }
