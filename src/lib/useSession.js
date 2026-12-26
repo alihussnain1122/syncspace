@@ -10,19 +10,20 @@ import { api, ApiError, loginUrl } from './api';
  */
 export function useSession({ redirectTo } = {}) {
   const router = useRouter();
-  const [state, setState] = useState({ status: 'loading', user: null, error: null });
+  // mail: { available } — whether the server can send verification email (M4).
+  const [state, setState] = useState({ status: 'loading', user: null, mail: null, error: null });
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, status: 'loading', error: null }));
     try {
-      const { user } = await api('/api/auth/me');
-      setState({ status: 'ready', user, error: null });
+      const { user, mail } = await api('/api/auth/me');
+      setState({ status: 'ready', user, mail: mail ?? null, error: null });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         router.replace(loginUrl(redirectTo ?? window.location.pathname + window.location.search));
         return;
       }
-      setState({ status: 'error', user: null, error: err });
+      setState({ status: 'error', user: null, mail: null, error: err });
     }
   }, [router, redirectTo]);
 

@@ -6,7 +6,10 @@
 import { m001FileState, m002ActiveNameIndex } from './m001-file-state.js';
 import { m005FileSizeAudit } from './m005-file-size-audit.js';
 import { m006OrphanHistory } from './m006-orphan-history.js';
+import { m004M4Indexes } from './m004-m4-indexes.js';
+import { m008VerificationReport } from './m008-verification-report.js';
 
 // Ids carry the architecture numbers (§9.2); the list order is the apply order.
 // M-005 shipped first (M2-T5); M-001/M-002 follow it (M2-T6). They are independent.
-export const MIGRATIONS = [m005FileSizeAudit, m001FileState, m002ActiveNameIndex, m006OrphanHistory];
+// M-004 and M-008 ship with M4 (Batch 2): indexes, then the verification report.
+export const MIGRATIONS = [m005FileSizeAudit, m001FileState, m002ActiveNameIndex, m006OrphanHistory, m004M4Indexes, m008VerificationReport];

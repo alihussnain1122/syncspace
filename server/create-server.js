@@ -9,13 +9,15 @@ import { defaultLogger } from './lib/logger.js';
 import { createAppMetrics, upgradeResult } from './lib/metrics.js';
 import { createAuthService } from './services/auth.js';
 import { createWorkspaceService } from './services/workspaces.js';
+import { createVerificationService } from './services/verification.js';
+import { createMailer } from './mail/index.js';
 
 /**
  * Composes the backend: REST API (/api), collaboration WebSocket (/collab)
  * and, when provided, the Next.js request handler for every other path.
  * Tests call this without Next to exercise the real API and realtime server.
  */
-export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHandler, logger = defaultLogger, buildId = readBuildId({ production: config.production }), startSweeper = true }) {
+export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHandler, logger = defaultLogger, buildId = readBuildId({ production: config.production }), startSweeper = true, mailer = createMailer({ config, logger }) }) {
   // Realtime hooks are wired after the collab server exists (services need them).
   const realtimeRef = {};
   const realtime = {
@@ -38,7 +40,8 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
   const sweeper = startSweeper ? workspaces.lifecycle.startSweeper() : null;
 
   const cspReports = createCspReportStore();
-  const api = createApiApp({ db, config, auth, workspaces, logger, metrics, cspReports, buildId });
+  const verification = createVerificationService({ db, config, mailer, logger });
+  const api = createApiApp({ db, config, auth, workspaces, verification, logger, metrics, cspReports, buildId });
   const pageCsp = pagePolicy({ production: config.production });
 
   const tracking = { logger, trustProxy: config.trustProxy === true };
@@ -79,11 +82,14 @@ export function createSyncSpaceServer({ config, db, nextHandler, nextUpgradeHand
     cspReports,
     auth,
     workspaces,
+    verification,
+    mailer,
     sweeper,
     async close() {
       await sweeper?.stop();
       await collab.close();
       await new Promise((resolve) => server.close(() => resolve()));
+      mailer.close();
     },
   };
 }

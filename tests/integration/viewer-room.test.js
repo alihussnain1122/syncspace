@@ -6,7 +6,7 @@ import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
-import { createFile, createWorkspace, openFile, ORIGIN, registerUser, request, startMongo, startServer, waitFor } from '../helpers/harness.js';
+import { createFile, createWorkspace, openFile, ORIGIN, registerUser, request, startMongo, startServer, waitFor, verifyEmail } from '../helpers/harness.js';
 import { CLOSE_ROLE_CHANGED, MESSAGE_AWARENESS, MESSAGE_SYNC } from '../../src/shared/protocol.js';
 
 // M4-T3: the viewer allow-list in Room, with hand-written protocol messages
@@ -36,6 +36,7 @@ afterAll(async () => {
 
 async function memberWithRole(ws, role) {
   const u = await registerUser(server.baseUrl, role);
+  await verifyEmail(server, u); // M4-T16: only verified accounts can be added (Q13)
   const res = await request(server.baseUrl, `/api/workspaces/${ws.id}/members`, { method: 'POST', cookie: owner.cookie, body: { email: u.email, role } });
   expect(res.status).toBe(201);
   return u;

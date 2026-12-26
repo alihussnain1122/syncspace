@@ -11,12 +11,16 @@ import { API_POLICY, CSP_HEADER, createCspReportRouter, createCspReportStore } f
  * REST API mounted at /api. All handlers derive the acting user from the
  * session cookie; user/workspace ids in bodies are never trusted for authz.
  */
-export function createApiApp({ db, config, auth, workspaces, logger = defaultLogger, metrics, cspReports = createCspReportStore(), buildId = 'development' }) {
+export function createApiApp({ db, config, auth, workspaces, verification, logger = defaultLogger, metrics, cspReports = createCspReportStore(), buildId = 'development' }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', false);
 
   const authLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.authRateLimit ?? 30 });
+  // Email verification (M4-T10): per client address, on top of the service's
+  // per-account limit of 5 emails an hour.
+  const verifyRequestLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.verifyRequestRateLimit ?? 10 });
+  const verifyConfirmLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: config.verifyConfirmRateLimit ?? 30 });
 
   app.use((req, res, next) => {
     res.set({
@@ -67,14 +71,15 @@ export function createApiApp({ db, config, auth, workspaces, logger = defaultLog
     next();
   });
 
-  const rateLimitAuth = (req, res, next) => {
-    const r = authLimiter.hit(req.socket.remoteAddress || 'unknown');
+  const limitWith = (limiter) => (req, res, next) => {
+    const r = limiter.hit(req.socket.remoteAddress || 'unknown');
     if (!r.allowed) {
       res.set('Retry-After', String(Math.ceil(r.retryAfterMs / 1000)));
       return next(new HttpError(429, 'rate_limited', 'Too many attempts. Please wait a few minutes and try again.'));
     }
     next();
   };
+  const rateLimitAuth = limitWith(authLimiter);
 
   const body = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
 
@@ -107,7 +112,20 @@ export function createApiApp({ db, config, auth, workspaces, logger = defaultLog
     res.status(204).end();
   }));
 
-  app.get('/api/auth/me', requireAuth, (req, res) => res.json({ user: publicUser(req.user) }));
+  // `mail.available`: whether this server can send verification email (M4-T10/T11).
+  app.get('/api/auth/me', requireAuth, (req, res) => res.json({ user: publicUser(req.user), mail: { available: verification.mailAvailable() } }));
+
+  // --- email verification (architecture §5.4 method A) ----------------------
+  // The token travels in the request body only (the link carries it in the URL
+  // fragment, which browsers never send to the server).
+  app.post('/api/auth/verify-email/request', requireAuth, limitWith(verifyRequestLimiter), wrap(async (req, res) => {
+    const result = await verification.request(req.user);
+    res.status(result.sent ? 202 : 200).json(result);
+  }));
+
+  app.post('/api/auth/verify-email/confirm', requireAuth, limitWith(verifyConfirmLimiter), wrap(async (req, res) => {
+    res.json({ user: await verification.confirm(req.user, body(req).token) });
+  }));
 
   // --- workspaces ---------------------------------------------------------
   app.get('/api/workspaces', requireAuth, wrap(async (req, res) => {

@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures.js';
+import { verifyByMail } from './mail.js';
 
 // M3-T4 / M3-T6: collaboration-aware undo in the real app (production build in
 // CI), two independent browser contexts. For every document undo/redo entry
@@ -134,6 +135,8 @@ test.describe.serial('collaboration-aware undo (M3-T4, M3-T6)', () => {
 
     await register(pageA, alice);
     await register(pageB, bob);
+    // M4-T16 setup: only accounts with a verified email can be added (Q13).
+    await verifyByMail(pageB, bob);
     await pageA.getByLabel('New workspace name').fill('Undo E2E');
     await pageA.getByRole('button', { name: 'Create workspace' }).click();
     await expect(pageA.getByTestId('workspace-name')).toHaveText('Undo E2E');

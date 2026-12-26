@@ -24,3 +24,6 @@ vitest-report.json
 backups/
 *.archive
 syncspace-*.gz
+
+# Development mail outbox (MAIL_TRANSPORT=dev-outbox): messages contain verification links.
+.dev-outbox/

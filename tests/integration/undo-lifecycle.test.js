@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { addMember, createFile, createWorkspace, openFile, registerUser, startMongo, startServer, waitFor } from '../helpers/harness.js';
+import { addMember, createFile, createWorkspace, openFile, registerUser, startMongo, startServer, waitFor, verifyEmail } from '../helpers/harness.js';
 
 // M3-T6: undo history across the tab lifecycle, with the real server, real
 // MongoDB and the browser's FileSession class. A tab switch is the editor
@@ -30,6 +30,7 @@ beforeAll(async () => {
   server = await startServer(mongod.getUri(), { dbName: 'undo-lifecycle-test' });
   alice = await registerUser(server.baseUrl, 'Alice');
   bob = await registerUser(server.baseUrl, 'Bob');
+  await verifyEmail(server, bob); // M4-T16: only verified accounts can be added (Q13)
   ws = await createWorkspace(server.baseUrl, alice, 'Undo');
   await addMember(server.baseUrl, alice, ws.id, bob.email);
 });

@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures.js';
+import { verifyByMail } from './mail.js';
 
 // Two independent browser contexts (separate cookie jars) = two users.
 // Covers: registration, workspace creation, inviting a member, file creation,
@@ -48,6 +49,8 @@ test('two users collaborate on the same file in real time', async ({ browser }) 
 
   await register(pageA, alice);
   await register(pageB, bob);
+  // M4-T16 setup: only accounts with a verified email can be added (Q13).
+  await verifyByMail(pageB, bob);
   await register(pageM, mallory);
 
   // Alice creates a workspace and lands in the IDE with README open.

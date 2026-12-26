@@ -452,3 +452,74 @@ Decision: use the Clipboard API when available. Otherwise show the text pre-sele
 | Production E2E | 15/15 (including `roles.spec.js`, 2) | 15/15 (including `roles.spec.js`, 2) |
 
 `e2e-dev` runs nightly or on demand and was skipped for this push, as configured.
+
+## M4 Batch 2: verified identity (Q14, Q16, M-004, T10–T12, T14–T16)
+
+### Q14: SMTP client
+
+`nodemailer`, pinned to **10.6.11**: MIT-0 license, no dependencies, registry signatures verified, no `npm audit` advisories (the two open alerts are the known monaco/dompurify ones, out of scope). 11.x was published days before, with several releases in four days, so the settled 10.x line was chosen. It is loaded only for `MAIL_TRANSPORT=smtp`, with nodemailer's own logging off. In production, a plain `smtp://` server on another host must offer STARTTLS (`requireTLS`); `smtps://` and loopback relays are exempt. Tests send real messages through nodemailer to a hand-written SMTP sink (`tests/helpers/smtp-sink.js`, about 100 lines of plain TCP), so no `smtp-server` dependency was added.
+
+### Q16: email normalization
+
+Kept exactly as Phase 1: `trim()`, then `toLowerCase()`. There is no Unicode normalization (precomposed and decomposed `é` are different addresses), no IDN conversion (`bücher.de` and `xn--bcher-kva.de` differ) and no provider rules (dots, `+tags`). Changing any of these would change which existing account an address matches. `tests/unit/email-normalization.test.js` pins the behavior, and every comparison (register, login, add member, verification, scripts) goes through `validateEmail`.
+
+### M-004 and M-008
+
+- **M-004** creates the M4 indexes only (listed in the roadmap row), idempotently, verified with `listIndexes`.
+  - **Deviation (approved):** the `activity`, `search_index` and `csp_reports` indexes move to their milestones' own migrations.
+  - **Second deviation:** a pending invitation is `status: 'pending'` with a partial unique index on that, rather than a partial filter on `{ usedAt: null, revokedAt: null }`. Null equality in partial filters was accepted by the MongoDB 8.3 test server, but could not be confirmed on the 7.0 Docker deployment without touching that database. Invitations are not implemented yet, so this only fixes their schema early.
+- **M-008** writes one `migration_reports` entry with counts and a SHA-256 fingerprint of every (workspace, user, role) membership. It contains no addresses or names. Its verification checks that the fingerprint is unchanged.
+  - On the fixture: 5 accounts, 4 unverified, 3 unverified with memberships, 4 memberships held by unverified accounts, 2 unverified owners.
+  - Memberships were identical before and after all migrations, and a second run was a no-op.
+  - An unverified Phase 1 member kept both roles and edited a file afterwards.
+
+### T10–T12: verification
+
+- **Method A (mail):**
+  - The signed-in user asks for a link. A 24-hour, single-use token is stored only as SHA-256, and only the newest link works.
+  - The link is `/verify-email#token=…`. The fragment never reaches a server, so the token cannot appear in request logs or Referer headers. The page removes it from the address bar, keeps it in this tab's sessionStorage only until sign-in, and posts it once.
+  - Confirmation requires the same signed-in account and an unchanged address. One error covers unknown, expired, used, revoked and someone else's links, and another account's attempt does not use the link up.
+  - One transaction sets `emailVerifiedAt`/`emailVerifiedMethod`, marks the link used and inserts the audit record. Three concurrent confirmations gave one success and one record.
+  - Limits: per client address on both routes, and 5 emails an hour per account. A refused message (SMTP 550) gives `503 mail_failed` and leaves no usable link.
+- **Method B (operator):** `scripts/verify-email.js --email --reason --operator` writes the same transactional record (`method: 'operator'`, actor, reason) and a structured log line. Re-running changes nothing. `scripts/audit.js --user` prints the records. No HTTP route reaches either script: a test enumerates the real route table.
+- **Audit records** hold type, user id, verified address, method, actor, reason or verification id, and time. They never hold a token, a hash or an IP address.
+- **Logs** never contain addresses, subjects, bodies, links, tokens or the SMTP URL, checked on the raw logger arguments.
+  - The production E2E server log was also scanned: 94 lines, none containing a token, link or address.
+  - The dev outbox logs only its file name. This is a deviation from the architecture's "messages are written to the server log", made under the Batch 2 rule that tokens are never logged.
+- **Without mail** (`MAIL_TRANSPORT=none`, the default): `/api/auth/me` reports `mail.available: false`, the request route returns `503 mail_unavailable` with the administrator explanation, and the banner says the same.
+
+### T14–T16: verified identity for new memberships
+
+- `grantMembership` is the only code path that inserts a membership for someone else. A code-search test allows exactly two `memberships.insertOne` calls (`grantMembership`, workspace creation) and no membership upserts. `scripts/add-member.js` lost its upsert and now uses it too.
+- An unverified account gets `409 email_unverified` ("This account hasn't verified its email address yet. Ask them to verify it (or ask an administrator to verify it), then add them again.") and no membership.
+- After verification by mail or by operator, the same add succeeds. Role changes of existing members need no verification.
+- The member list returns `emailVerified`. The dialog shows an **Unverified** badge and the refusal inline, and the workspace list shows the banner.
+- **Not in this batch:** invitation acceptance and ownership transfer don't exist yet. They will call the same function when they ship.
+- **T16:** existing integration tests verify invitees through `verifyEmail` (the same service as `verify-email.js`), and the E2E specs verify Bob through the real mailed link.
+  - Diff review: 16 `verifyEmail` and 3 `verifyByMail` setup lines, import changes and one setup helper; no `expect` changed.
+  - Negative tests: `identity.test.js`.
+
+### Tests added
+
+- `tests/unit/mail.test.js` (9)
+- `tests/unit/email-normalization.test.js` (6)
+- `tests/integration/verification.test.js` (10)
+- `tests/integration/identity.test.js` (10)
+- `tests/integration/verification-transition.test.js` (3)
+- `tests/frontend/verification.test.jsx` (9)
+- `tests/e2e/identity.spec.js` (1)
+
+### Verification (local, Windows, Chrome 159)
+
+| Check | Result |
+| --- | --- |
+| Vitest (with report guard) | 402/402 in 42 files, 0 skipped |
+| Backup suite | 12/12 |
+| Lint | clean |
+| Production build | succeeded (new static route `/verify-email`) |
+| Production E2E | 16/16 (`identity.spec.js` new; collab, undo and roles specs now verify Bob by mail) |
+
+**Remaining limitations:**
+- No-mail screens for invitations (M4-T13) and invitation mail come with invitations.
+- Real Firefox, Safari and touch-device checks are still open.
+- The SMTP path is tested against the sink, not a real mail provider. TLS (STARTTLS/`smtps`) is configured but not exercised in tests.

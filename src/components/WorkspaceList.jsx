@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { useSession } from '../lib/useSession';
 import { Avatar, Button, ErrorBanner, FullPageLoading, FullPageMessage, Logo, Spinner, TextField } from './ui/primitives';
+import VerifyEmailBanner from './VerifyEmailBanner';
 
 export default function WorkspaceList() {
   const router = useRouter();
@@ -69,6 +70,7 @@ export default function WorkspaceList() {
       </header>
       <main className="scroll-thin flex-1 overflow-auto">
         <div className="mx-auto max-w-2xl px-6 py-10">
+          <VerifyEmailBanner user={user} mail={session.mail} />
           <h1 className="text-xl font-semibold">Workspaces</h1>
           <p className="mt-1 text-sm text-muted">Open a workspace to edit files together in real time.</p>
 

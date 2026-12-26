@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { addMember, createFile, createWorkspace, registerUser, request, startMongo, startServer } from '../helpers/harness.js';
+import { addMember, createFile, createWorkspace, registerUser, request, startMongo, startServer, verifyEmail } from '../helpers/harness.js';
 import { ACTIONS, can } from '../../server/services/permissions.js';
 
 // M4-T1 / M4-T2: route × role → status, against the real API (architecture §5.2).
@@ -25,8 +25,15 @@ const unique = (p) => `${p}-${(n += 1)}`;
 
 async function freshMember(role = 'editor') {
   const u = await registerUser(server.baseUrl, unique('Member'));
+  await verifyEmail(server, u); // M4-T16: only verified accounts can be added (Q13)
   const res = await call('POST', `/api/workspaces/${ws.id}/members`, owner, { email: u.email, role });
   expect(res.status).toBe(201);
+  return u;
+}
+/** A new account with a verified email (M4-T16 setup: only those can be added). */
+async function verifiedAccount(name) {
+  const u = await registerUser(server.baseUrl, name);
+  await verifyEmail(server, u);
   return u;
 }
 async function freshFile() {
@@ -58,7 +65,7 @@ const MATRIX = [
   { route: 'GET /api/workspaces/:workspaceId/members', run: (u) => call('GET', `${W()}/members`, u), expect: { owner: 200, editor: 200, viewer: 200, outsider: 404 } },
   {
     route: 'POST /api/workspaces/:workspaceId/members',
-    run: async (u) => call('POST', `${W()}/members`, u, { email: (await registerUser(server.baseUrl, unique('Add'))).email }),
+    run: async (u) => call('POST', `${W()}/members`, u, { email: (await verifiedAccount(unique('Add'))).email }),
     expect: { owner: 201, editor: 403, viewer: 403, outsider: 404 },
   },
   {
@@ -115,7 +122,9 @@ beforeAll(async () => {
   server = await startServer(mongod.getUri(), { dbName: 'permissions-test' });
   owner = await registerUser(server.baseUrl, 'Owner');
   editor = await registerUser(server.baseUrl, 'Editor');
+  await verifyEmail(server, editor); // M4-T16: only verified accounts can be added (Q13)
   viewer = await registerUser(server.baseUrl, 'Viewer');
+  await verifyEmail(server, viewer); // M4-T16: only verified accounts can be added (Q13)
   outsider = await registerUser(server.baseUrl, 'Outsider');
   ws = await createWorkspace(server.baseUrl, owner, 'Matrix');
   expect((await addMember(server.baseUrl, owner, ws.id, editor.email)).status).toBe(201);
@@ -190,7 +199,7 @@ describe('role changes (M4-T4, REST)', () => {
   });
 
   it('adding a member accepts editor or viewer only (default editor)', async () => {
-    const a = await registerUser(server.baseUrl, unique('Default'));
+    const a = await verifiedAccount(unique('Default'));
     expect((await call('POST', `${W()}/members`, owner, { email: a.email })).json.member.role).toBe('editor');
     const b = await registerUser(server.baseUrl, unique('Owner?'));
     expect((await call('POST', `${W()}/members`, owner, { email: b.email, role: 'owner' })).status).toBe(400);

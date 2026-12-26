@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ORIGIN, addMember, createFile, createWorkspace, registerUser, request, startMongo, startServer } from '../helpers/harness.js';
+import { ORIGIN, addMember, createFile, createWorkspace, registerUser, request, startMongo, startServer, verifyEmail } from '../helpers/harness.js';
 import { loadConfig } from '../../server/config.js';
 
 let mongod;
@@ -103,6 +103,7 @@ describe('workspaces, files and authorization', () => {
   beforeAll(async () => {
     alice = await registerUser(server.baseUrl, 'Alice');
     bob = await registerUser(server.baseUrl, 'Bob');
+    await verifyEmail(server, bob); // M4-T16: only verified accounts can be added (Q13)
     mallory = await registerUser(server.baseUrl, 'Mallory');
     ws = await createWorkspace(server.baseUrl, alice, 'Project X');
   });
@@ -212,6 +213,7 @@ describe('workspaces, files and authorization', () => {
 
   it('removing a member revokes access immediately', async () => {
     const dave = await registerUser(server.baseUrl, 'Dave');
+    await verifyEmail(server, dave); // M4-T16: only verified accounts can be added (Q13)
     await addMember(server.baseUrl, alice, ws.id, dave.email);
     expect((await request(server.baseUrl, `/api/workspaces/${ws.id}`, { cookie: dave.cookie })).status).toBe(200);
     const rm = await request(server.baseUrl, `/api/workspaces/${ws.id}/members/${dave.id}`, { method: 'DELETE', cookie: alice.cookie });

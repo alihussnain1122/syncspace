@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ObjectId } from 'mongodb';
-import { createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, waitFor } from '../helpers/harness.js';
+import { createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, waitFor, verifyEmail } from '../helpers/harness.js';
 import { CLOSE_ROLE_CHANGED } from '../../src/shared/protocol.js';
 
 // M4-T4 with the real browser FileSession: role changes close sockets with 4405,
@@ -32,6 +32,7 @@ async function setup(role) {
   const ws = await createWorkspace(server.baseUrl, owner, `Roles ${Math.random()}`);
   const file = await createFile(server.baseUrl, owner, ws.id, 'main.js');
   const member = await registerUser(server.baseUrl, 'Member');
+  await verifyEmail(server, member); // M4-T16: only verified accounts can be added (Q13)
   const res = await request(server.baseUrl, `/api/workspaces/${ws.id}/members`, { method: 'POST', cookie: owner.cookie, body: { email: member.email, role } });
   expect(res.status).toBe(201);
   return { ws, file, member };

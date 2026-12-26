@@ -50,6 +50,11 @@ const COLLECTIONS = {
   // Backup markers (M2-T14) and migration reports (M-006, orphan purges).
   backups: 'backups',
   migrationReports: 'migration_reports',
+  // Verified identity (M4, architecture §5.4/§5.5). Indexes: migration M-004.
+  emailVerifications: 'email_verifications',
+  auditEvents: 'audit_events',
+  // Email-bound invitations (M4-T5, later batch); M-004 creates their indexes.
+  invitations: 'invitations',
 };
 
 /**

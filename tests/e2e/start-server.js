@@ -22,6 +22,27 @@ process.env.MONGODB_URI = mongod
   mkdirSync('node_modules/.cache/e2e', { recursive: true });
   writeFileSync('node_modules/.cache/e2e/mongo.json', JSON.stringify(mongod ? { uri: process.env.MONGODB_URI } : { dbName: new URL(process.env.MONGODB_URI).pathname.slice(1) }));
 }
+// Mail (M4): the real SMTP transport (nodemailer) delivers to a hand-written
+// SMTP sink in this process. Each message is written as JSON to
+// node_modules/.cache/e2e/mail/, where specs read verification links
+// (tests/e2e/mail.js). A loopback SMTP server needs no STARTTLS, even in production.
+{
+  const { mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+  const { startSmtpSink } = await import('../helpers/smtp-sink.js');
+  const mailDir = 'node_modules/.cache/e2e/mail';
+  rmSync(mailDir, { recursive: true, force: true });
+  mkdirSync(mailDir, { recursive: true });
+  let n = 0;
+  const sink = await startSmtpSink({
+    onMessage: ({ to, subject, text }) => {
+      n += 1;
+      writeFileSync(`${mailDir}/${String(n).padStart(5, '0')}.json`, JSON.stringify({ to, subject, text }));
+    },
+  });
+  process.env.MAIL_TRANSPORT = 'smtp';
+  process.env.SMTP_URL = sink.url;
+  process.env.MAIL_FROM = 'SyncSpace E2E <no-reply@example.test>';
+}
 process.env.PORT = process.env.E2E_PORT || '3100';
 process.env.APP_ORIGIN = `http://localhost:${process.env.PORT}`;
 process.env.HOST = 'localhost';

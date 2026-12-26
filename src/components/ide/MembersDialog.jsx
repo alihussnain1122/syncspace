@@ -126,7 +126,7 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
               setAddError(null);
             }}
             error={addError}
-            hint="They need a SyncSpace account first."
+            hint="They need a SyncSpace account with a verified email address."
           />
           <select aria-label="Role for the new member" className={cx(SELECT_CLASS, 'h-9')} value={newRole} onChange={(e) => setNewRole(e.target.value)}>
             <option value="editor">Editor</option>
@@ -162,6 +162,15 @@ export default function MembersDialog({ open, onClose, workspace, currentUser, o
                   <p className="truncate text-sm">
                     {m.name}
                     {m.id === currentUser.id && <span className="text-muted"> (you)</span>}
+                    {m.emailVerified === false && (
+                      <span
+                        data-testid="unverified-badge"
+                        title="This account has not verified its email address. It keeps its access here, but cannot be added to new workspaces until it does."
+                        className="ml-2 rounded border border-warn/40 px-1 py-px text-[10px] font-medium uppercase tracking-wide text-warn"
+                      >
+                        Unverified
+                      </span>
+                    )}
                   </p>
                   <p className="truncate text-xs text-muted">{m.email}</p>
                 </div>

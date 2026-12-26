@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { LOG_LEVELS } from './lib/logger.js';
 import { DEFAULT_MAX_FILE_STATE_BYTES, DEFAULT_MAX_FILE_TEXT_CHARS } from '../src/shared/limits.js';
 
+export const MAIL_TRANSPORTS = ['none', 'smtp', 'dev-outbox'];
+
 // Loads .env (if present) and validates configuration once at startup.
 // Throws with a clear message instead of starting with unsafe defaults.
 
@@ -70,6 +72,32 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
     errors.push('MAX_FILE_STATE_BYTES must be a positive integer of at most 12582912 (12 MiB).');
   }
 
+  // Mail transport (architecture §5.4, M4-T11). `none` (default): the server
+  // sends no mail; addresses are verified by an operator (scripts/verify-email.js).
+  // `smtp`: any SMTP server, through nodemailer (Q14). `dev-outbox`: messages are
+  // written to files for local testing, and refused in production.
+  const mailTransport = env.MAIL_TRANSPORT || 'none';
+  if (!MAIL_TRANSPORTS.includes(mailTransport)) errors.push(`MAIL_TRANSPORT must be one of: ${MAIL_TRANSPORTS.join(', ')}.`);
+  if (production && mailTransport === 'dev-outbox') {
+    errors.push('MAIL_TRANSPORT=dev-outbox is for development only and is refused in production. Use smtp or none.');
+  }
+  const smtpUrl = env.SMTP_URL || '';
+  if (mailTransport === 'smtp') {
+    // Never echo the URL in errors: it can contain the SMTP password.
+    let parsed = null;
+    try {
+      parsed = new URL(smtpUrl);
+    } catch {
+      /* reported below */
+    }
+    if (!parsed || (parsed.protocol !== 'smtp:' && parsed.protocol !== 'smtps:') || !parsed.hostname) {
+      errors.push('SMTP_URL is required for MAIL_TRANSPORT=smtp and must look like smtp://user:pass@host:587 or smtps://user:pass@host:465.');
+    }
+  }
+  const mailFrom = env.MAIL_FROM || (mailTransport === 'dev-outbox' ? 'SyncSpace <no-reply@localhost>' : '');
+  if (mailTransport === 'smtp' && !mailFrom) errors.push('MAIL_FROM is required for MAIL_TRANSPORT=smtp (e.g. "SyncSpace <no-reply@example.com>").');
+  if (mailFrom && (mailFrom.length > 200 || /[\r\n]/.test(mailFrom) || !/@/.test(mailFrom))) errors.push('MAIL_FROM must be one email address, optionally with a display name.');
+
   if (errors.length) {
     const err = new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
     err.code = 'CONFIG_INVALID';
@@ -94,5 +122,9 @@ export function loadConfig(env = process.env, { loadDotEnv = true } = {}) {
     maxFileStateBytes,
     // Where scripts/backup.js writes dumps and large orphan reports go (§2.5, §9.6).
     backupDir: env.BACKUP_DIR || 'backups',
+    mailTransport,
+    smtpUrl,
+    mailFrom,
+    devOutboxDir: env.DEV_OUTBOX_DIR || '.dev-outbox',
   };
 }

@@ -3,6 +3,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { loadConfig } from '../../server/config.js';
 import { connectDatabase } from '../../server/db.js';
 import { createSyncSpaceServer } from '../../server/create-server.js';
+import { verifyEmailByOperator } from '../../server/services/verification.js';
 import { FileSession, WorkspaceSession } from '../../src/lib/collab/FileSession.js';
 
 export const ORIGIN = 'http://localhost:3000';
@@ -110,6 +111,20 @@ export async function registerUser(baseUrl, name = 'User') {
   const setCookie = res.headers.get('set-cookie');
   const cookie = setCookie.split(';')[0];
   return { ...res.json.user, email, cookie };
+}
+
+/**
+ * Verifies an account's email the way an operator does (scripts/verify-email.js
+ * calls the same service), so it can be added to workspaces (Q13, M4-T16).
+ * Test setup only: the assertions under test are unchanged.
+ */
+export async function verifyEmail(server, user) {
+  const result = await verifyEmailByOperator(
+    server.db,
+    { email: user.email, reason: 'Test setup: account verified by the test harness', operator: 'test-harness' },
+    { logger: quietLogger },
+  );
+  return result;
 }
 
 export async function createWorkspace(baseUrl, user, name = 'Test workspace') {

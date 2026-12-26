@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { ObjectId } from 'mongodb';
-import { addMember, createFile, createWorkspace, openFile, registerUser, startMongo, startServer, waitFor } from '../helpers/harness.js';
+import { addMember, createFile, createWorkspace, openFile, registerUser, startMongo, startServer, waitFor, verifyEmail } from '../helpers/harness.js';
 import { toUint8 } from '../../server/collab/persistence.js';
 import { auditFileSizes, m005FileSizeAudit } from '../../server/migrations/m005-file-size-audit.js';
 
@@ -37,6 +37,7 @@ beforeAll(async () => {
   });
   alice = await registerUser(server.baseUrl, 'Alice');
   bob = await registerUser(server.baseUrl, 'Bob');
+  await verifyEmail(server, bob); // M4-T16: only verified accounts can be added (Q13)
   ws = await createWorkspace(server.baseUrl, alice, 'Limits');
   await addMember(server.baseUrl, alice, ws.id, bob.email);
 });

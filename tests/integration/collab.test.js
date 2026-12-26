@@ -12,6 +12,7 @@ import {
   startServer,
   tryUpgrade,
   waitFor,
+  verifyEmail,
 } from '../helpers/harness.js';
 import { toUint8 } from '../../server/collab/persistence.js';
 
@@ -40,6 +41,7 @@ beforeAll(async () => {
   server = await startServer(mongod.getUri(), { dbName: 'collab-test' });
   alice = await registerUser(server.baseUrl, 'Alice');
   bob = await registerUser(server.baseUrl, 'Bob');
+  await verifyEmail(server, bob); // M4-T16: only verified accounts can be added (Q13)
   mallory = await registerUser(server.baseUrl, 'Mallory');
   ws = await createWorkspace(server.baseUrl, alice, 'Collab');
   await addMember(server.baseUrl, alice, ws.id, bob.email);
@@ -220,6 +222,7 @@ describe('room authorization (Scenario F)', () => {
 
   it('disconnects a member as soon as they are removed from the workspace', async () => {
     const dave = await registerUser(server.baseUrl, 'Dave');
+    await verifyEmail(server, dave); // M4-T16: only verified accounts can be added (Q13)
     await addMember(server.baseUrl, alice, ws.id, dave.email);
     const file = await createFile(server.baseUrl, alice, ws.id, 'kick.js');
     const d = track(openFile(server, dave, file.id));
@@ -242,6 +245,7 @@ describe('room authorization (Scenario F)', () => {
 
   it('ends realtime sessions on logout', async () => {
     const eve = await registerUser(server.baseUrl, 'Eve');
+    await verifyEmail(server, eve); // M4-T16: only verified accounts can be added (Q13)
     await addMember(server.baseUrl, alice, ws.id, eve.email);
     const file = await createFile(server.baseUrl, alice, ws.id, 'logout.js');
     const e = track(openFile(server, eve, file.id));

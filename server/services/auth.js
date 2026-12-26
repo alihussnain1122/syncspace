@@ -11,7 +11,8 @@ export function hashToken(token) {
 export function publicUser(user) {
   if (!user) return null;
   const id = user._id.toHexString();
-  return { id, email: user.email, name: user.name, color: colorForUser(id) };
+  // emailVerified (M4-T10): Phase 1 accounts have no emailVerifiedAt, so they start unverified.
+  return { id, email: user.email, name: user.name, color: colorForUser(id), emailVerified: Boolean(user.emailVerifiedAt) };
 }
 
 export function createAuthService({ db, config, realtime }) {

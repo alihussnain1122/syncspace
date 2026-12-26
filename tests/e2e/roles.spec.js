@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { MongoClient, ObjectId } from 'mongodb';
 import * as Y from 'yjs';
 import { expect, test } from './fixtures.js';
+import { verifyByMail } from './mail.js';
 
 // M4-T4 / T9 in the real app (production build in CI), two browser contexts.
 // Alice (owner) downgrades Bob (editor) to viewer while Bob has edits the
@@ -111,6 +112,8 @@ test.describe.serial('role changes (M4-T4, T9)', () => {
 
     await register(pageA, alice);
     await register(pageB, bob);
+    // M4-T16 setup: only accounts with a verified email can be added (Q13).
+    await verifyByMail(pageB, bob);
     await pageA.getByLabel('New workspace name').fill('Roles E2E');
     await pageA.getByRole('button', { name: 'Create workspace' }).click();
     await expect(pageA.getByTestId('workspace-name')).toHaveText('Roles E2E');

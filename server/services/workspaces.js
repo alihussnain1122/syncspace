@@ -20,7 +20,33 @@ function parseMemberRole(role, fallback) {
 
 function serializeMember(user, role) {
   const id = user._id.toHexString();
-  return { id, name: user.name, email: user.email, role, color: colorForUser(id) };
+  return { id, name: user.name, email: user.email, role, color: colorForUser(id), emailVerified: Boolean(user.emailVerifiedAt) };
+}
+
+export const EMAIL_UNVERIFIED_MESSAGE =
+  "This account hasn't verified its email address yet. Ask them to verify it (or ask an administrator to verify it), then add them again.";
+
+/**
+ * The only code path that gives someone a membership on another person's behalf
+ * (decision Q13, architecture §5.5): direct additions, scripts/add-member.js and,
+ * in later batches, invitation acceptance. The account must have a verified
+ * email address. Creating your own workspace (`create`) is the one other place
+ * a membership is inserted, and is out of scope of the rule.
+ * @returns {Promise<object>} the user document (without the password hash)
+ */
+export async function grantMembership(db, { workspaceId, userId, role, session }) {
+  if (!MEMBER_ROLES.includes(role)) throw badRequest('Role must be "editor" or "viewer".', { field: 'role' });
+  const user = await db.users.findOne({ _id: userId }, { projection: { passwordHash: 0 }, session });
+  if (!user) throw notFound('No such account.');
+  if (await db.memberships.findOne({ workspaceId, userId }, { session })) throw conflict('That user is already a member.');
+  if (!user.emailVerifiedAt) throw new HttpError(409, 'email_unverified', EMAIL_UNVERIFIED_MESSAGE);
+  try {
+    await db.memberships.insertOne({ workspaceId, userId, role, createdAt: new Date() }, { session });
+  } catch (err) {
+    if (err?.code === 11000) throw conflict('That user is already a member.');
+    throw err;
+  }
+  return user;
 }
 
 const WELCOME = `# Welcome to SyncSpace
@@ -145,7 +171,7 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       requirePermission(membership, 'files.read');
       const memberships = await db.memberships.find({ workspaceId: workspace._id }).sort({ createdAt: 1 }).toArray();
       const users = await db.users
-        .find({ _id: { $in: memberships.map((m) => m.userId) } }, { projection: { name: 1, email: 1 } })
+        .find({ _id: { $in: memberships.map((m) => m.userId) } }, { projection: { name: 1, email: 1, emailVerifiedAt: 1 } })
         .toArray();
       const byId = new Map(users.map((u) => [u._id.toHexString(), u]));
       return memberships
@@ -159,17 +185,12 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
       const memberRole = parseMemberRole(role, 'editor');
       const e = validateEmail(email);
       if (!e.ok) throw badRequest(e.error, { field: 'email' });
-      const invitee = await db.users.findOne({ email: e.value });
+      const invitee = await db.users.findOne({ email: e.value }, { projection: { _id: 1 } });
       if (!invitee) {
         throw new HttpError(404, 'user_not_found', 'No SyncSpace account uses that email. Ask them to register first.');
       }
-      try {
-        await db.memberships.insertOne({ workspaceId: workspace._id, userId: invitee._id, role: memberRole, createdAt: new Date() });
-      } catch (err) {
-        if (err?.code === 11000) throw conflict('That user is already a member.');
-        throw err;
-      }
-      return serializeMember(invitee, memberRole);
+      const user = await grantMembership(db, { workspaceId: workspace._id, userId: invitee._id, role: memberRole });
+      return serializeMember(user, memberRole);
     },
 
     /**

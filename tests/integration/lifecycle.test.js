@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { MongoClient, ObjectId } from 'mongodb';
-import { addMember, createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, testDbName, tryUpgrade, waitFor, withDatabase } from '../helpers/harness.js';
+import { addMember, createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, testDbName, tryUpgrade, waitFor, withDatabase, verifyEmail } from '../helpers/harness.js';
 import { toUint8 } from '../../server/collab/persistence.js';
 import { runMigrations } from '../../server/migrations/runner.js';
 import { m001FileState, m002ActiveNameIndex } from '../../server/migrations/m001-file-state.js';
@@ -39,6 +39,7 @@ beforeAll(async () => {
   server = await startServer(mongod.getUri(), { dbName: 'lifecycle-test' });
   alice = await registerUser(server.baseUrl, 'Alice');
   bob = await registerUser(server.baseUrl, 'Bob');
+  await verifyEmail(server, bob); // M4-T16: only verified accounts can be added (Q13)
   ws = await createWorkspace(server.baseUrl, alice, 'Lifecycle');
   await addMember(server.baseUrl, alice, ws.id, bob.email);
 });

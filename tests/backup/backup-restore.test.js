@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { BSON, MongoClient } from 'mongodb';
-import { addMember, createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, testDbName, waitFor, withDatabase } from '../helpers/harness.js';
+import { addMember, createFile, createWorkspace, openFile, registerUser, request, startMongo, startServer, testDbName, waitFor, withDatabase, verifyEmail } from '../helpers/harness.js';
 import { connectDatabase } from '../../server/db.js';
 import { loadUpdates } from '../../server/collab/persistence.js';
 import { MIGRATIONS } from '../../server/migrations/index.js';
@@ -128,6 +128,7 @@ async function seedThroughTheApp() {
   try {
     alice = await registerUser(server.baseUrl, 'Alice');
     const bob = await registerUser(server.baseUrl, 'Bob');
+    await verifyEmail(server, bob); // M4-T16: only verified accounts can be added (Q13)
     const ws = await createWorkspace(server.baseUrl, alice, 'Backup source');
     await addMember(server.baseUrl, alice, ws.id, bob.email);
     const folder = await createFile(server.baseUrl, alice, ws.id, 'src', null, 'folder');

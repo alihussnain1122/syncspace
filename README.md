@@ -91,6 +91,7 @@ then reports "database unavailable" and reconnects once MongoDB is back.
 1. Start MongoDB (`npm run db:up`, or an existing local MongoDB) and the app (`npm run dev`). Registration is open by default in development; with `NODE_ENV=production` set `ALLOW_REGISTRATION=true` to sign up the two users.
 2. **Alice**: open `http://localhost:3000` in a normal window. Choose **Create an account** and sign up as Alice.
 3. **Bob**: open a private/incognito window, or another browser, so the cookies are separate. Register as Bob.
+   - Bob must **verify his email address** before anyone can add him to a workspace (see "Verified identity" below). Locally, the quickest way is the operator command: `npm run admin:verify-email -- --email bob@example.com --reason "local testing" --operator dev`. With `MAIL_TRANSPORT=dev-outbox` in `.env`, Bob can instead click **Send verification email** on his workspace list and open the link from the file written to `.dev-outbox/`.
 4. As Alice, create a workspace. The IDE opens with `README.md`.
 5. As Alice, click **Members** in the top bar and add Bob's email, then click **Add**.
    - Command-line alternative (development only): `npm run dev:add-member -- --email bob@example.com --workspace "My workspace"`
@@ -164,6 +165,24 @@ mongorestore --uri "mongodb://127.0.0.1:27017/?replicaSet=rs0" --archive=backups
 ```
 
 `npm run test:backup` runs the automated acceptance check (backup with `scripts/backup.js`, restore into a fresh database, compare every collection, index and file text, failure cases). It does not search `PATH`: set `MONGODUMP_PATH` / `MONGORESTORE_PATH`, or extract the [Database Tools](https://www.mongodb.com/try/download/database-tools) under `node_modules/.cache/mongodb-tools/<version>/bin`. CI runs it on every push with a pinned, checksum-verified copy.
+
+### Verified identity and email
+
+Before someone can be **added to a workspace by another person**, their account needs a verified email address. This is checked in one place (`grantMembership`) for the Members dialog and `scripts/add-member.js`; invitation acceptance and ownership transfer will use the same check when they ship. An unverified account gets `409 email_unverified`, and the Members dialog shows the reason and an **Unverified** badge.
+
+**Existing accounts and memberships are not affected.** All Phase 1 accounts start unverified, and no membership or role is revoked or changed by any migration or by this rule. Unverified users keep signing in, opening and editing their workspaces exactly as before. They see a banner, "Verify your email to be added to new workspaces", and need to verify only before someone adds them somewhere new. Creating your own workspace never needs verification. Migration M-008 records how many unverified accounts hold memberships (counts only) in `migration_reports`.
+
+An address is verified in one of two ways, and each writes one durable `audit_events` record (no tokens, token hashes or IP addresses) in the same transaction:
+
+- **By email** (`MAIL_TRANSPORT=smtp`): the user clicks **Send verification email** on the workspace list and opens the link while signed in to the same account. Links work once, expire after 24 hours and are stored only as hashes; each account can request 5 an hour. Any SMTP server works (`SMTP_URL`, `MAIL_FROM`; see `.env.example`). Plain `smtp://` to another host requires STARTTLS in production.
+- **By an operator** (any deployment, including one without mail), after confirming the address out of band. This needs shell access to the server; there is no web route for it:
+
+  ```bash
+  npm run admin:verify-email -- --email <address> --reason "<how you confirmed it>" --operator <your name or label>
+  npm run admin:audit -- --user <address>     # read an account's verification records
+  ```
+
+Without a mail transport (`MAIL_TRANSPORT=none`, the default), the banner tells users to ask an administrator. `MAIL_TRANSPORT=dev-outbox` writes messages to `.dev-outbox/` for local testing and is refused in production. Mail is never logged: log lines say only that a message was sent or failed.
 
 ### Orphaned history
 
