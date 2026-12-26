@@ -712,7 +712,7 @@ Not run. Docker Desktop was not running on this machine (2026-12-26): `docker in
 - Concurrent member changes in the same workspace now run one after another. Before, they were conditional writes that could each fail with 409.
 - **No migration:** `ownerWrites` is created on first use, and every workspace already has `ownerId` (Phase 1 set it at creation). The backup suite passes unchanged.
 
-**Not covered, unchanged:** emptying the trash and purging a trashed file are owner-only file actions, not membership changes. They keep their single permission check, so an old owner's purge in flight at transfer time can still complete. That has the same effect as if it had arrived a moment earlier.
+**Not covered by this fix:** the owner's purge of a trashed item ("Delete forever"). It was closed by the second review fix below. (This paragraph first said "emptying the trash and purging a trashed file"; there is no separate empty-trash operation, see below.)
 
 ### Verification (review fix, commit `0bfc8e9`)
 
@@ -726,6 +726,53 @@ Not run. Docker Desktop was not running on this machine (2026-12-26): `docker in
 | Production E2E | 19/19 | 19/19 |
 | Server log scan (tokens, links, addresses) | 0 of 826 lines | 0 of 821 lines |
 
+## M4 review fix 2: owner purge racing an ownership transfer
+
+**Inspection:**
+- The only owner-only destructive trash operation is **Delete forever**, `DELETE /api/files/:id/purge` (`purgeNode`, permission `trash.purge`). It permanently purges a trashed item: the whole deletion it was trashed with, meaning its history, search entries and records.
+- **There is no "empty trash" operation**, in the API or in the UI (the trash dialog purges one item at a time through the same route), so the earlier wording was inaccurate.
+- The 30-day sweeper's purge is a system action, not an owner's, and is intentionally not tied to ownership.
+
+**Problem:** `purgeNode` checked ownership when the request arrived. A purge the old owner sent just before a transfer committed could still delete the item and its history afterwards.
+
+**Reproduced deterministically:** 5 new tests in `tests/integration/ownership-race.test.js`, using the same pause points as the first fix. With the commit-time check switched off temporarily, the 4 race tests fail; the fifth checks authorization only. With it, all 5 pass.
+
+**Fix:**
+- The purge's first step, `trashed → purging`, was already one transaction. It now starts with the same `requireStillOwner` conditional write on the workspace record, passed in as a `guard` function (`lifecycle.purge(node, { guard })`; `purgeDeletion(deletionId, { guard })`).
+- Once the item is `purging`, the remaining steps (history, search entries, records) run as before. The order and idempotence are unchanged, and the sweeper still completes interrupted purges.
+- The sweeper and the workspace purge call `purgeDeletion` without a guard, as before.
+
+**Behaviour:**
+
+| Race | Result |
+| --- | --- |
+| Transfer committed before the purge's first step | 403; the item stays in the trash with all its history and can still be restored, or purged by the new owner |
+| Workspace deletion committed first | 404; after the workspace is restored, the item is still in the trash with its history |
+| Purge's first step reached first | The purge completes, and a transfer or workspace deletion waits for it and then succeeds |
+
+Retention, deletion fences, history order and backup/restore are unchanged. **No migration.**
+
+**Tests** (5):
+- the three races above;
+- a purge holding the workspace makes a workspace deletion wait;
+- the editor (former owner), viewer and outsider cannot purge (403/403/404);
+- the sweeper still purges a 31-day-old item after a transfer;
+- another workspace's trashed history is unchanged.
+
+The route × role matrix and every earlier test pass unchanged.
+
+### Verification (review fix 2)
+
+| Check | Local (Windows, Chrome) | GitHub CI |
+| --- | --- | --- |
+| Vitest (with report guard) | 537/537 in 49 files, guard passed | recorded after the run |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 316/316 in 22 files, guard passed | recorded after the run |
+| Backup suite | 12/12 | recorded after the run |
+| Lint | clean | recorded after the run |
+| Production build | succeeded | recorded after the run |
+| Production E2E | 19/19 | recorded after the run |
+| Server log scan (tokens, links, addresses) | 0 of 825 lines | recorded after the run |
+
 ## M4 final report
 
 All M4 tasks are done (T1–T16, M-003, M-004, M-008):
@@ -737,6 +784,7 @@ All M4 tasks are done (T1–T16, M-003, M-004, M-008):
 | 3 | Invitations: T5, T6, T13 and the rest of T9 | `a00987a` + `27b4d92` | 51932825063 |
 | 4 | Ownership and lifecycle: T7, T8, M-003 | `d5f0fd8` | 51937764818 |
 | Review | Owner-only changes racing a transfer | `0bfc8e9` | 51940877266 |
+| Review 2 | Owner purge racing a transfer | see review fix 2 above | see review fix 2 above |
 
 **What M4 guarantees, as tested:**
 - Viewers cannot write through the API, the WebSocket or the keyboard.
@@ -744,14 +792,14 @@ All M4 tasks are done (T1–T16, M-003, M-004, M-008):
 - Every new membership granted by someone else needs a verified email.
 - Invitations are bound to an email address, hashed and single-use.
 - Each workspace has exactly one owner after every transfer, including concurrent ones.
-- Owner-only member and invitation changes commit only while their sender is still the owner, in either order against a transfer.
+- Owner-only member and invitation changes, and the owner's purge of trashed items, commit only while their sender is still the owner, in either order against a transfer or a workspace deletion.
 - Deleted workspaces are unreachable at once, restorable for 30 days, and purged by the sweeper afterwards without touching other data or orphaned history.
 
 **Known limitations and open items:**
 - **Manual checks still open:** real Firefox, Safari and physical touch devices. Only Chrome and Chromium were run (locally and in CI).
 - **Docker Compose `mongo:7`:** not verified (Docker Desktop not running, see above).
 - **Member management by an outgoing owner:** resolved by the review fix above (previously listed here as a limitation).
-- **Trash purge by an outgoing owner:** emptying the trash or purging a file keeps its single permission check (not a membership change, see the review fix).
+- **Trash purge by an outgoing owner:** resolved by review fix 2 (previously listed here as a limitation).
 - Ownership transfer needs both sides online for the role switch to show without a reload. Offline tabs pick up the new role when they reconnect.
 - No-mail invitations are covered by integration and component tests, not by a browser E2E.
 - Local runs need `TEMP` on drive D: (drive C: has little free space).

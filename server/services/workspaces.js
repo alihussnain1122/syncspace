@@ -521,8 +521,16 @@ export function createWorkspaceService({ db, realtime, logger, metrics, reportDi
     /** Deletes a trashed subtree forever: history, search entries, records (M2-T11). Owner only. */
     async purgeNode(userId, nodeId) {
       const { node, membership } = await requireNodeAccess(userId, nodeId, { states: ['deleting', 'trashed', 'purging', 'active'] });
-      requirePermission(membership, 'trash.purge', 'Only the workspace owner can delete items forever.');
-      return lifecycle.purge(node);
+      const message = 'Only the workspace owner can delete items forever.';
+      requirePermission(membership, 'trash.purge', message);
+      await testHooks.afterOwnerCheck?.('purgeNode');
+      // Still the owner (of an active workspace) when trashed → purging commits (M4 review).
+      return lifecycle.purge(node, {
+        guard: async (session) => {
+          await requireStillOwner(db, { workspaceId: node.workspaceId, userId, session, message });
+          await testHooks.afterOwnerGuard?.('purgeNode');
+        },
+      });
     },
 
     lifecycle,

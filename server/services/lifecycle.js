@@ -242,12 +242,16 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics,
       }
     },
 
-    /** Owner's "delete forever" for a trashed root (M2-T11). */
-    async purge(node) {
+    /**
+     * Owner's "delete forever" for a trashed root (M2-T11). `guard(session)` runs
+     * first inside the trashed → purging transaction (the commit-time ownership
+     * check, M4 review); if it throws, nothing changes.
+     */
+    async purge(node, { guard } = {}) {
       if (node.state === 'deleting') throw deletionInProgress();
       if (node.state !== 'trashed' && node.state !== 'purging') throw notInTrash();
       if (!isRoot(node)) throw notTrashRoot();
-      const result = await purgeDeletion(node.deletionId);
+      const result = await purgeDeletion(node.deletionId, { guard });
       // A restore committed after the node was read: nothing was purged.
       if (!result.purged.length) throw notInTrash();
       return result;
@@ -331,11 +335,13 @@ export function createLifecycle({ db, realtime, logger = defaultLogger, metrics,
    * deletion), then history, search entries and file records, in that order.
    * History goes before the record, so a crash never leaves orphaned history;
    * every step is idempotent and the sweeper completes an interrupted purge.
+   * `guard` (owner purges only, not the sweeper) runs first in the transaction.
    */
-  async function purgeDeletion(deletionId) {
-    const { modifiedCount: moved } = await withTransaction(db, (session) =>
-      db.files.updateMany({ deletionId, state: 'trashed' }, { $set: { state: 'purging', purgingAt: new Date() } }, { session }),
-    );
+  async function purgeDeletion(deletionId, { guard } = {}) {
+    const { modifiedCount: moved } = await withTransaction(db, async (session) => {
+      await guard?.(session);
+      return db.files.updateMany({ deletionId, state: 'trashed' }, { $set: { state: 'purging', purgingAt: new Date() } }, { session });
+    });
     if (moved) metrics?.lifecycleTransitions?.inc({ to: 'purging' }, moved);
     const nodes = await db.files.find({ deletionId, state: 'purging' }, { projection: { _id: 1 } }).toArray();
     if (!nodes.length) return { purged: [], historyRows: 0 };

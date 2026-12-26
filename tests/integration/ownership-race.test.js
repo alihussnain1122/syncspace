@@ -302,3 +302,128 @@ describe('owner-only invitation changes racing an ownership transfer', () => {
     expect(after.delivery).toBe('manual');
   });
 });
+
+describe('owner purge ("Delete forever") racing an ownership transfer or a workspace deletion', () => {
+  /** Trashes the workspace's seeded README (it has real edit history) and returns it. */
+  async function trashedReadme(s) {
+    const { nodes } = (await call('GET', `/api/workspaces/${s.ws.id}/files`, s.olive)).json;
+    const readme = nodes.find((x) => x.name === 'README.md');
+    expect((await call('DELETE', `/api/files/${readme.id}`, s.olive)).status).toBe(200);
+    const history = await server.db.docUpdates.countDocuments({ fileId: oid(readme.id) });
+    expect(history).toBeGreaterThan(0);
+    return { id: readme.id, history };
+  }
+  const purge = (file, as) => call('DELETE', `/api/files/${file.id}/purge`, as);
+  const fileState = async (file) => (await server.db.files.findOne({ _id: oid(file.id) }))?.state ?? null;
+  const historyOf = (file) => server.db.docUpdates.countDocuments({ fileId: oid(file.id) });
+
+  it('authorized before the transfer, committed after it → 403; the file stays in the trash with its history', async () => {
+    const s = await setup();
+    const file = await trashedReadme(s);
+    const other = await setup(); // another workspace's history must not change either
+    const otherFile = await trashedReadme(other);
+    const g = gate('purgeNode');
+    server.workspaces.testHooks.afterOwnerCheck = g.hook;
+    const pending = purge(file, s.olive);
+    await paused(g, pending);
+    expect((await transfer(s.ws, s.olive, s.bob)).status).toBe(200);
+    g.release();
+    const res = await pending;
+    expect(res.status, JSON.stringify(res.json)).toBe(403);
+    expect(res.json.error.code).toBe('forbidden');
+    expect(await fileState(file)).toBe('trashed');
+    expect(await historyOf(file)).toBe(file.history);
+    expect(await owners(s.ws)).toBe(s.bob.id);
+    // Still listed in the trash, restorable, and the new owner can purge it normally.
+    expect((await call('GET', `/api/workspaces/${s.ws.id}/trash`, s.bob)).json.items.map((i) => i.id)).toContain(file.id);
+    expect((await purge(file, s.olive)).status).toBe(403);
+    const ok = await purge(file, s.bob);
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    expect(await fileState(file)).toBe(null);
+    expect(await historyOf(file)).toBe(0);
+    expect(await historyOf(otherFile)).toBe(otherFile.history);
+    expect(await fileState(otherFile)).toBe('trashed');
+  });
+
+  it('committed before the transfer → purged; the transfer waits for it, then succeeds', async () => {
+    const s = await setup();
+    const file = await trashedReadme(s);
+    const g = gate('purgeNode');
+    server.workspaces.testHooks.afterOwnerGuard = g.hook;
+    const pending = purge(file, s.olive);
+    await paused(g, pending);
+    let transferDone = false;
+    const t = transfer(s.ws, s.olive, s.bob).then((r) => {
+      transferDone = true;
+      return r;
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(transferDone).toBe(false);
+    expect(await owners(s.ws)).toBe(s.olive.id);
+    g.release();
+    const res = await pending;
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    expect(res.json.purged).toContain(file.id);
+    expect((await t).status).toBe(200);
+    expect(await fileState(file)).toBe(null);
+    expect(await historyOf(file)).toBe(0);
+    expect(await owners(s.ws)).toBe(s.bob.id);
+  });
+
+  it('authorized before the workspace was deleted → 404; after restore the file is still in the trash with its history', async () => {
+    const s = await setup();
+    const file = await trashedReadme(s);
+    const g = gate('purgeNode');
+    server.workspaces.testHooks.afterOwnerCheck = g.hook;
+    const pending = purge(file, s.olive);
+    await paused(g, pending);
+    expect((await call('DELETE', `/api/workspaces/${s.ws.id}`, s.olive)).status).toBe(200);
+    g.release();
+    expect((await pending).status).toBe(404);
+    expect(await fileState(file)).toBe('trashed');
+    expect(await historyOf(file)).toBe(file.history);
+    expect((await call('POST', `/api/workspaces/${s.ws.id}/restore`, s.olive, {})).status).toBe(200);
+    expect((await call('GET', `/api/workspaces/${s.ws.id}/trash`, s.olive)).json.items.map((i) => i.id)).toContain(file.id);
+    expect(await historyOf(file)).toBe(file.history);
+  });
+
+  it('a purge holding the workspace makes a workspace deletion wait, then the deletion succeeds', async () => {
+    const s = await setup();
+    const file = await trashedReadme(s);
+    const g = gate('purgeNode');
+    server.workspaces.testHooks.afterOwnerGuard = g.hook;
+    const pending = purge(file, s.olive);
+    await paused(g, pending);
+    const d = call('DELETE', `/api/workspaces/${s.ws.id}`, s.olive);
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await server.db.workspaces.findOne({ _id: oid(s.ws.id) })).state).toBe('active');
+    g.release();
+    expect((await pending).status).toBe(200);
+    expect((await d).status).toBe(200);
+    expect(await fileState(file)).toBe(null);
+    expect((await server.db.workspaces.findOne({ _id: oid(s.ws.id) })).state).toBe('trashed');
+  });
+
+  it('editors, viewers and outsiders cannot purge; the 30-day sweeper still purges whoever owns the workspace', async () => {
+    const s = await setup();
+    const file = await trashedReadme(s);
+    expect((await call('PATCH', `/api/workspaces/${s.ws.id}/members/${s.carol.id}`, s.olive, { role: 'viewer' })).status).toBe(200);
+    expect((await transfer(s.ws, s.olive, s.bob)).status).toBe(200);
+    for (const [who, status] of [
+      [s.olive, 403], // editor now
+      [s.carol, 403], // viewer
+      [s.dan, 404], // outsider
+    ]) {
+      const res = await purge(file, who);
+      expect(res.status).toBe(status);
+    }
+    expect(await fileState(file)).toBe('trashed');
+    expect(await historyOf(file)).toBe(file.history);
+    // Retention is unchanged: the system sweeper is not an owner action.
+    await server.db.files.updateOne({ _id: oid(file.id) }, { $set: { trashedAt: new Date(Date.now() - 31 * 24 * 3600 * 1000) } });
+    const summary = await server.workspaces.lifecycle.sweep();
+    expect(summary.expired).toBeGreaterThanOrEqual(1);
+    expect(await fileState(file)).toBe(null);
+    expect(await historyOf(file)).toBe(0);
+  });
+});
