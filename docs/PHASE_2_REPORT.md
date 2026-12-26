@@ -714,17 +714,17 @@ Not run. Docker Desktop was not running on this machine (2026-12-26): `docker in
 
 **Not covered, unchanged:** emptying the trash and purging a trashed file are owner-only file actions, not membership changes. They keep their single permission check, so an old owner's purge in flight at transfer time can still complete. That has the same effect as if it had arrived a moment earlier.
 
-### Verification (review fix)
+### Verification (review fix, commit `0bfc8e9`)
 
-| Check | Local (Windows, Chrome) | GitHub CI |
+| Check | Local (Windows, Chrome) | GitHub CI ([run 51940877266](https://github.com/alihussnain1122/syncspace/actions/runs/51940877266), Linux, Chromium) |
 | --- | --- | --- |
-| Vitest (with report guard) | 532/532 in 49 files, guard passed | recorded after the run |
-| Integration suite on MongoDB 7.0.41 (with report guard) | 311/311 in 22 files, guard passed | recorded after the run |
-| Backup suite | 12/12 | recorded after the run |
-| Lint | clean | recorded after the run |
-| Production build | succeeded | recorded after the run |
-| Production E2E | 19/19 | recorded after the run |
-| Server log scan (tokens, links, addresses) | 0 of 826 lines | recorded after the run |
+| Vitest (with report guard) | 532/532 in 49 files, guard passed | 532/532 in 49 files, guard passed |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 311/311 in 22 files, guard passed | 311/311 in 22 files, guard passed |
+| Backup suite | 12/12 | 12/12, guard passed |
+| Lint | clean | passed |
+| Production build | succeeded | succeeded |
+| Production E2E | 19/19 | 19/19 |
+| Server log scan (tokens, links, addresses) | 0 of 826 lines | 0 of 821 lines |
 
 ## M4 final report
 
@@ -736,7 +736,7 @@ All M4 tasks are done (T1–T16, M-003, M-004, M-008):
 | 2 | Verified identity: Q14, Q16, M-004, T10–T12, T14–T16 | `3635b30` | 51928932620 |
 | 3 | Invitations: T5, T6, T13 and the rest of T9 | `a00987a` + `27b4d92` | 51932825063 |
 | 4 | Ownership and lifecycle: T7, T8, M-003 | `d5f0fd8` | 51937764818 |
-| Review | Owner-only changes racing a transfer | see the review fix above | see the review fix above |
+| Review | Owner-only changes racing a transfer | `0bfc8e9` | 51940877266 |
 
 **What M4 guarantees, as tested:**
 - Viewers cannot write through the API, the WebSocket or the keyboard.
