@@ -667,19 +667,17 @@ The first CI run for `a00987a` ([51932536438](https://github.com/alihussnain1122
 - Deleted workspaces count toward the 100-workspace ownership limit until they are purged. The 409 message says so.
 - Files keep their own lifecycle states. A workspace deletion does not change them, which is what makes a restore exact.
 
-### Verification (Batch 4, local)
+### Verification (commit `d5f0fd8`)
 
-| Check | Local (Windows, Chrome) |
-| --- | --- |
-| Vitest (with report guard) | 518/518 in 48 files, 0 skipped, guard passed |
-| Integration suite on MongoDB 7.0.41 (with report guard) | 297/297 in 21 files, guard passed |
-| Backup suite | 12/12 |
-| Lint | clean |
-| Production build | succeeded |
-| Production E2E | 19/19 (`workspace-lifecycle.spec.js` new) |
-| Server log scan (tokens, links, addresses) | 0 of 825 lines |
-
-GitHub CI: recorded below once the run completes.
+| Check | Local (Windows, Chrome) | GitHub CI ([run 51937764818](https://github.com/alihussnain1122/syncspace/actions/runs/51937764818), Linux, Chromium) |
+| --- | --- | --- |
+| Vitest (with report guard) | 518/518 in 48 files, 0 skipped, guard passed | 518/518 in 48 files, guard passed |
+| Integration suite on MongoDB 7.0.41 (with report guard) | 297/297 in 21 files, guard passed | 297/297 in 21 files, guard passed |
+| Backup suite | 12/12 | 12/12, guard passed |
+| Lint | clean | passed |
+| Production build | succeeded | succeeded |
+| Production E2E | 19/19 (`workspace-lifecycle.spec.js` new) | 19/19 |
+| Server log scan (tokens, links, addresses) | 0 of 825 lines | 0 of 823 lines |
 
 ### Docker Compose `mongo:7`
 
@@ -694,7 +692,7 @@ All M4 tasks are done (T1–T16, M-003, M-004, M-008):
 | 1 | Roles: T1–T4 and the role parts of T9 | `db04073` | 51861761851 |
 | 2 | Verified identity: Q14, Q16, M-004, T10–T12, T14–T16 | `3635b30` | 51928932620 |
 | 3 | Invitations: T5, T6, T13 and the rest of T9 | `a00987a` + `27b4d92` | 51932825063 |
-| 4 | Ownership and lifecycle: T7, T8, M-003 | see below | see below |
+| 4 | Ownership and lifecycle: T7, T8, M-003 | `d5f0fd8` | 51937764818 |
 
 **What M4 guarantees, as tested:**
 - Viewers cannot write through the API, the WebSocket or the keyboard.
