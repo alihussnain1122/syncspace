@@ -509,15 +509,16 @@ Kept exactly as Phase 1: `trim()`, then `toLowerCase()`. There is no Unicode nor
 - `tests/frontend/verification.test.jsx` (9)
 - `tests/e2e/identity.spec.js` (1)
 
-### Verification (local, Windows, Chrome 159)
+### Verification (commit `3635b30`)
 
-| Check | Result |
-| --- | --- |
-| Vitest (with report guard) | 402/402 in 42 files, 0 skipped |
-| Backup suite | 12/12 |
-| Lint | clean |
-| Production build | succeeded (new static route `/verify-email`) |
-| Production E2E | 16/16 (`identity.spec.js` new; collab, undo and roles specs now verify Bob by mail) |
+| Check | Local (Windows, Chrome 159) | GitHub CI ([run 51928932620](https://github.com/alihussnain1122/syncspace/actions/runs/51928932620), Linux, Chromium) |
+| --- | --- | --- |
+| Vitest (with report guard) | 402/402 in 42 files, 0 skipped | 402/402 in 42 files, guard passed |
+| Backup suite | 12/12 | 12/12 |
+| Lint | clean | passed |
+| Production build | succeeded (new static route `/verify-email`) | succeeded |
+| Production E2E | 16/16 (`identity.spec.js` new; collab, undo and roles specs now verify Bob by mail) | 16/16 |
+| Server log scan (tokens, links, addresses) | 0 of 94 lines (identity spec) | 0 in the E2E server log |
 
 **Remaining limitations:**
 - No-mail screens for invitations (M4-T13) and invitation mail come with invitations.
